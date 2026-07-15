@@ -1,0 +1,312 @@
+/* ==========================================================================
+   properties.css — Center preview window chrome and the right-hand
+   properties panel. Actual property controls (sliders, color pickers,
+   animation pickers) are added in a later feature pass.
+   ========================================================================== */
+
+/* ---- Preview canvas ------------------------------------------------------------ */
+.preview-area__canvas-wrap {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 24px;
+}
+
+.preview-canvas {
+  position: relative;
+  /* Fallback size for before JS sets a precise pixel box (see Templates.js
+     fitPreviewCanvas) — CSS alone can't reliably resolve aspect-ratio +
+     flex auto-sizing + container-type:size together across browsers. */
+  width: min(100%, 960px);
+  max-width: 100%;
+  max-height: 100%;
+  background: #000;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-elevated), 0 0 0 1px var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  container-type: size; /* lets text layers size themselves in cqh (% of canvas height) */
+}
+
+.preview-canvas__placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-tertiary);
+  text-align: center;
+}
+.preview-canvas__placeholder p {
+  color: var(--text-secondary);
+  font-weight: 600;
+  font-size: 13px;
+  margin-top: 4px;
+}
+.preview-canvas__placeholder span {
+  font-size: 11.5px;
+}
+
+/* ---- Preview layers (one per active video track, stacked front-most on top) ---- */
+.preview-layer {
+  position: absolute;
+  inset: 0;
+  transform-origin: center center;
+  transition: transform 0.1s ease, opacity 0.1s ease;
+}
+.preview-layer__video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  transform-origin: center center;
+  transition: clip-path 0.1s ease, transform 0.1s ease;
+}
+
+.preview-text {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  padding: 4%;
+  box-sizing: border-box;
+  pointer-events: none;
+  font-family: var(--font-display);
+  line-height: 1.25;
+}
+.preview-text__box {
+  display: inline-block;
+  max-width: 100%;
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 0.15em 0.45em;
+  border-radius: 0.15em;
+  transition: transform 0.1s ease, background 0.15s ease;
+}
+
+/* ---- Preview transport bar ------------------------------------------------------- */
+.preview-controls {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.volume-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 10px;
+  color: var(--text-secondary);
+  width: 120px;
+}
+
+/* ---- Properties panel base ---------------------------------------------------------- */
+.properties .panel-header {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.properties .empty-state {
+  flex: 1;
+}
+
+/* Reserved structural classes for the upcoming properties feature pass:
+   .prop-group, .prop-row, .prop-label, .prop-field, .color-swatch-input,
+   .animation-picker — intentionally unstyled until that module is built. */
+
+/* Custom properties and media panel styles */
+.prop-section {
+  padding: 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.prop-section h3 {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-secondary);
+  margin-bottom: 12px;
+}
+.prop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.prop-row:last-child {
+  margin-bottom: 0;
+}
+.prop-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  flex: 0 0 80px;
+}
+.prop-field {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.prop-input {
+  background: var(--bg-elevated-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  padding: 6px 10px;
+  font-size: 12px;
+  width: 100%;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+.prop-input:focus {
+  border-color: var(--accent-primary);
+}
+.prop-val {
+  font-size: 11px;
+  color: var(--text-secondary);
+  width: 44px;
+  text-align: right;
+  font-family: var(--font-mono);
+}
+.preset-btns {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+.preset-btn {
+  background: var(--bg-elevated-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  padding: 4px 8px;
+  cursor: pointer;
+  color: var(--text-secondary);
+  transition: all 0.15s ease;
+}
+.preset-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.preset-btn.is-active {
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  border-color: var(--accent-primary);
+}
+
+/* Media list grid styling */
+.media-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+  gap: 12px;
+  padding: 16px;
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
+}
+.media-item {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 8px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: center;
+}
+.media-item:hover {
+  background: var(--bg-elevated-2);
+  border-color: var(--border-strong);
+}
+.media-item.is-selected {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+}
+.media-item__thumbnail {
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+.media-item__thumbnail video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+.media-item__title {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.media-item.is-selected .media-item__title {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+/* Effects panel — one-click animation preset grid */
+.effects-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  padding: 16px;
+  overflow-y: auto;
+}
+.effect-btn {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px 8px;
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: center;
+  transition: all 0.15s ease;
+}
+.effect-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.effect-btn:active {
+  background: var(--accent-primary-soft);
+  border-color: var(--accent-primary);
+}
+.effect-btn.is-active {
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  border-color: var(--accent-primary);
+}
+
+/* Aspect ratio preset buttons (Templates panel) — two-line label: ratio + platform. */
+.aspect-btn__ratio {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 2px;
+}
+.aspect-btn__label {
+  display: block;
+  font-size: 10px;
+  color: var(--text-tertiary);
+  font-weight: 500;
+}
+.effect-btn.is-active .aspect-btn__label {
+  color: var(--text-on-accent);
+  opacity: 0.85;
+}
