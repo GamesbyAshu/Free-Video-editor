@@ -14,6 +14,7 @@ import { saveMediaBlob, saveMeta, loadProject } from './ProjectStore.js';
 const AUTOSAVE_DELAY_MS = 1200;
 
 const saveBtn = qs('#btn-save');
+const newProjectBtn = qs('#btn-new-project');
 const saveStatusEl = qs('#save-status');
 const projectNameInput = qs('.project-name');
 
@@ -83,6 +84,19 @@ eventBus.on('media:added', (media) => {
 });
 
 saveBtn?.addEventListener('click', () => {
+  if (autosaveTimer) clearTimeout(autosaveTimer);
+  saveNow();
+});
+
+newProjectBtn?.addEventListener('click', () => {
+  const ok = window.confirm("Start a new project? This clears the current timeline and media — this can't be undone.");
+  if (!ok) return;
+
+  projectModel.mediaPool.forEach((media) => { if (media.url) URL.revokeObjectURL(media.url); });
+  projectModel.reset();
+  stateStore.set({ selectedClipId: null, playheadTime: 0, isPlaying: false, aspectRatioId: '16:9' });
+  if (projectNameInput) projectNameInput.value = 'Untitled Project';
+
   if (autosaveTimer) clearTimeout(autosaveTimer);
   saveNow();
 });

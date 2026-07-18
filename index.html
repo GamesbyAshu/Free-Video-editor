@@ -64,6 +64,7 @@
           <svg viewBox="0 0 24 24" width="14" height="14"><path d="m5 13 4 4L19 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
           Saved
         </span>
+        <button class="btn btn--ghost" id="btn-new-project" title="Start a new project">New Project</button>
         <button class="btn btn--ghost" id="btn-save">Save</button>
         <button class="btn btn--primary" id="btn-export" disabled>Export</button>
       </div>
@@ -153,7 +154,22 @@
               <p>Select a clip</p>
               <span>Animation presets appear here once a clip is selected.</span>
             </div>
-            <div class="effects-grid" id="effects-grid" style="display: none;"></div>
+            <div id="effects-panels" style="display: none;">
+              <div class="prop-section">
+                <h3>Entrance / Exit</h3>
+                <div class="effects-grid" id="effects-grid"></div>
+              </div>
+              <div class="prop-section">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                  <h3>Loop Effects</h3>
+                  <button class="preset-btn" id="btn-loop-effect-none" style="margin-top: 0; padding: 2px 6px;">None</button>
+                </div>
+                <p style="font-size: 11px; color: var(--text-tertiary); margin: -4px 0 12px; line-height: 1.5;">
+                  Plays continuously for the whole clip, on top of any Entrance/Exit animation above.
+                </p>
+                <div class="effects-grid" id="loop-effects-grid"></div>
+              </div>
+            </div>
           </div>
 
           <div class="panel-view" data-panel-view="templates">

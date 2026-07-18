@@ -82,13 +82,10 @@ function wrapTextLines(ctx, text, maxWidth) {
   return lines.length ? lines : [''];
 }
 
-function drawChromaKeyedFrame(ctx, video, dx, dy, dw, dh, clip, bufferCache) {
-  const vw = video.videoWidth;
-  const vh = video.videoHeight;
-  if (!vw || !vh) return;
-  const scale = Math.min(1, MAX_CHROMA_DIM / Math.max(vw, vh));
-  const bw = Math.max(1, Math.round(vw * scale));
-  const bh = Math.max(1, Math.round(vh * scale));
+function drawChromaKeyedFrame(ctx, mediaEl, srcW, srcH, dx, dy, dw, dh, clip, bufferCache) {
+  const scale = Math.min(1, MAX_CHROMA_DIM / Math.max(srcW, srcH));
+  const bw = Math.max(1, Math.round(srcW * scale));
+  const bh = Math.max(1, Math.round(srcH * scale));
 
   if (!bufferCache.canvas) {
     bufferCache.canvas = document.createElement('canvas');
@@ -100,7 +97,7 @@ function drawChromaKeyedFrame(ctx, video, dx, dy, dw, dh, clip, bufferCache) {
   }
 
   const bctx = bufferCache.ctx;
-  bctx.drawImage(video, 0, 0, bw, bh);
+  bctx.drawImage(mediaEl, 0, 0, bw, bh);
   const frame = bctx.getImageData(0, 0, bw, bh);
   applyChromaKey(frame, hexToRgb(clip.chromaKeyColor), clip.chromaKeySimilarity, clip.chromaKeySmoothness);
   bctx.putImageData(frame, 0, 0);
@@ -108,17 +105,19 @@ function drawChromaKeyedFrame(ctx, video, dx, dy, dw, dh, clip, bufferCache) {
 }
 
 /**
- * Draws one video clip's active frame. Composition order mirrors the CSS
- * in properties.css: an outer wrapper transform (translate% + scale, both
- * relative to the full canvas), then the crop (clip-path inset, in the
- * *unrotated* canvas-sized box) and finally the rotation, which pivots
- * around the canvas's own center — exactly like `.preview-layer__video`'s
- * `transform-origin: center center` on a 100%-sized element.
+ * Draws one video/image clip's active frame — shared by drawVideoLayer and
+ * drawImageLayer below, which just resolve `srcW`/`srcH` differently.
+ * Composition order mirrors the CSS in properties.css: an outer wrapper
+ * transform (translate% + scale, both relative to the full canvas), then
+ * the crop (clip-path inset, in the *unrotated* canvas-sized box) and
+ * finally the rotation, which pivots around the canvas's own center —
+ * exactly like `.preview-layer__video`'s `transform-origin: center center`
+ * on a 100%-sized element.
  */
-function drawVideoLayer(ctx, layer, transform, canvasW, canvasH) {
+function drawMediaLayer(ctx, layer, transform, canvasW, canvasH, srcW, srcH) {
   const { clip, mediaEl } = layer;
   const { x, y, rotation, scale, opacity } = transform;
-  if (opacity <= 0 || !mediaEl || mediaEl.readyState < 2) return;
+  if (opacity <= 0 || !mediaEl || !srcW || !srcH) return;
 
   ctx.save();
   ctx.globalAlpha = opacity;
@@ -142,15 +141,28 @@ function drawVideoLayer(ctx, layer, transform, canvasW, canvasH) {
   ctx.rect(insetLeft, insetTop, Math.max(0, canvasW - insetLeft - insetRight), Math.max(0, canvasH - insetTop - insetBottom));
   ctx.clip();
 
-  const { dx, dy, dw, dh } = containFit(mediaEl.videoWidth, mediaEl.videoHeight, canvasW, canvasH);
+  const { dx, dy, dw, dh } = containFit(srcW, srcH, canvasW, canvasH);
 
   if (clip.chromaKeyEnabled) {
-    drawChromaKeyedFrame(ctx, mediaEl, dx, dy, dw, dh, clip, layer.chromaBuffer);
+    drawChromaKeyedFrame(ctx, mediaEl, srcW, srcH, dx, dy, dw, dh, clip, layer.chromaBuffer);
   } else {
     ctx.drawImage(mediaEl, dx, dy, dw, dh);
   }
 
   ctx.restore();
+}
+
+function drawVideoLayer(ctx, layer, transform, canvasW, canvasH) {
+  const { mediaEl } = layer;
+  if (!mediaEl || mediaEl.readyState < 2) return;
+  drawMediaLayer(ctx, layer, transform, canvasW, canvasH, mediaEl.videoWidth, mediaEl.videoHeight);
+}
+
+/** Images are static — no readyState to wait on, just `.complete`. */
+function drawImageLayer(ctx, layer, transform, canvasW, canvasH) {
+  const { mediaEl } = layer;
+  if (!mediaEl || !mediaEl.complete) return;
+  drawMediaLayer(ctx, layer, transform, canvasW, canvasH, mediaEl.naturalWidth, mediaEl.naturalHeight);
 }
 
 /**
@@ -362,7 +374,7 @@ export class RecordingEngine {
 
     for (const [trackId, layer] of [...this._layers]) {
       if (activeByTrack.get(trackId)?.id !== layer.clip.id) {
-        layer.mediaEl?.pause();
+        layer.mediaEl?.pause?.();
         layer.mediaEl?.remove();
         this._layers.delete(trackId);
       }
@@ -377,7 +389,7 @@ export class RecordingEngine {
         layer = this._createLayer(clip, t);
         this._layers.set(track.id, layer);
       }
-      if (layer.mediaEl) this._seekLayerIfNeeded(layer, clip, t);
+      if (layer.mediaEl && layer.type !== 'image') this._seekLayerIfNeeded(layer, clip, t);
       if (layer.gainNode) this._updateLayerGain(layer, clip, t);
     }
   }
@@ -387,6 +399,13 @@ export class RecordingEngine {
 
     const media = projectModel.getMedia(clip.mediaId);
     if (!media) return { clip, type: clip.type }; // dangling reference (media removed mid-project) — draws/plays nothing
+
+    if (clip.type === 'image') {
+      const el = document.createElement('img');
+      el.src = media.url;
+      this._container.appendChild(el);
+      return { clip, type: 'image', mediaEl: el, chromaBuffer: {} };
+    }
 
     const el = document.createElement(clip.type === 'audio' ? 'audio' : 'video');
     el.src = media.url;
@@ -447,6 +466,7 @@ export class RecordingEngine {
       const transform = getAnimatedTransform(layer.clip, t);
       if (layer.type === 'text') drawTextLayer(ctx, layer.clip, transform, w, h);
       else if (layer.type === 'video') drawVideoLayer(ctx, layer, transform, w, h);
+      else if (layer.type === 'image') drawImageLayer(ctx, layer, transform, w, h);
       // 'audio' layers have nothing to paint.
     }
   }
@@ -455,7 +475,7 @@ export class RecordingEngine {
     if (this._rafId) cancelAnimationFrame(this._rafId);
     this._rafId = null;
     for (const layer of this._layers.values()) {
-      layer.mediaEl?.pause();
+      layer.mediaEl?.pause?.();
       layer.mediaEl?.remove();
     }
     this._layers.clear();

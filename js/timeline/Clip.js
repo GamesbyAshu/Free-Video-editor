@@ -3,11 +3,13 @@
  * Plain data shape for a clip instance placed on the timeline, plus small
  * pure helpers. Not a UI class — Track.js/Timeline.js render clips.
  *
- * A clip is either type 'video' (references a mediaPool item — the source
- * file — plus its own instance-specific edits: trim, speed, mute, crop,
- * scale/position) or type 'text' (a caption/title with no source media,
- * just text styling + position). Every clip carries both sets of fields
- * for simplicity; the unused half is just ignored for a given type.
+ * A clip is type 'video' or 'image' (both reference a mediaPool item — the
+ * source file — plus instance-specific edits: trim, crop, scale/position;
+ * speed/mute/volume are video-only, ignored for images), 'audio' (a
+ * mediaPool sound with volume/fade but nothing to paint), or 'text' (a
+ * caption/title with no source media, just text styling + position). Every
+ * clip carries all fields for simplicity; the unused half is just ignored
+ * for a given type.
  */
 
 import { EASING_FUNCTIONS } from '../effects/EasingFunctions.js';
@@ -54,7 +56,10 @@ export const FONT_OPTIONS = [
  * @param {number} [opts.startOpacity]   0-1, at the clip's start.
  * @param {number} [opts.endOpacity]     0-1, at the clip's end. Defaults to `startOpacity` (no fade).
  * @param {'linear'|'easeIn'|'easeOut'|'easeInOut'|'bounce'|'elastic'} [opts.easing]
- * @param {'video'|'text'|'audio'} [opts.type]
+ * @param {'none'|'giggle'|'blink'|'pulse'|'shake'} [opts.loopEffect]  A continuous
+ *        effect layered on top of the start/end animation, repeating for the
+ *        clip's whole duration rather than sweeping once (see getAnimatedTransform).
+ * @param {'video'|'image'|'text'|'audio'} [opts.type]
  * @param {number} [opts.volume]          0-1, audio clips only.
  * @param {number} [opts.fadeInDuration]  Seconds, audio clips only.
  * @param {number} [opts.fadeOutDuration] Seconds, audio clips only.
@@ -69,7 +74,7 @@ export const FONT_OPTIONS = [
  * @param {boolean} [opts.bgEnabled]
  * @param {string} [opts.bgColor]
  * @param {number} [opts.bgOpacity]      0-100 — the text background fill's own opacity, unrelated to startOpacity/endOpacity.
- * @param {boolean} [opts.chromaKeyEnabled]  Video clips only — green/blue-screen removal.
+ * @param {boolean} [opts.chromaKeyEnabled]  Video/image clips only — green/blue-screen removal.
  * @param {string} [opts.chromaKeyColor]     '#rrggbb' color to key out.
  * @param {number} [opts.chromaKeySimilarity]  0-100 — how close a pixel must be to chromaKeyColor to be removed.
  * @param {number} [opts.chromaKeySmoothness]  0-100 — width of the soft-edge feather band past the similarity cutoff.
@@ -77,7 +82,7 @@ export const FONT_OPTIONS = [
 export function createClip({
   mediaId = null, trackId, timelineStart, trimIn, trimOut, speed = 1, muted = false, crop = null,
   startPosition = null, endPosition = null, startRotation = 0, endRotation = null,
-  startScale = 1, endScale = null, startOpacity = 1, endOpacity = null, easing = 'linear',
+  startScale = 1, endScale = null, startOpacity = 1, endOpacity = null, easing = 'linear', loopEffect = 'none',
   type = 'video', text = 'Text', fontSize = 8, fontFamily = FONT_OPTIONS[0].value, color = '#ffffff', bold = true, italic = false,
   align = 'center', outline = true, bgEnabled = false, bgColor = '#000000', bgOpacity = 60,
   volume = 1, fadeInDuration = 0, fadeOutDuration = 0,
@@ -104,6 +109,7 @@ export function createClip({
     startOpacity,
     endOpacity: endOpacity != null ? endOpacity : startOpacity,
     easing,
+    loopEffect,
     text,
     fontSize,
     fontFamily,
@@ -135,24 +141,53 @@ export function clipEnd(clip) {
 }
 
 /**
+ * Continuous effects that repeat for a clip's whole duration, layered on top
+ * of the one-shot start->end sweep above (see getAnimatedTransform). Each
+ * takes seconds-since-the-clip-started and returns an offset to add to the
+ * base transform. Deliberately small/subtle — these are meant to be able to
+ * run underneath the start/end animation without fighting it.
+ */
+const LOOP_EFFECTS = {
+  giggle: (t) => ({ x: 0, y: 0, rotation: Math.sin(t * 14) * 4, scale: 0, opacity: 0 }),
+  blink: (t) => ({ x: 0, y: 0, rotation: 0, scale: 0, opacity: (t * 3) % 1 < 0.82 ? 0 : -0.9 }),
+  pulse: (t) => ({ x: 0, y: 0, rotation: 0, scale: (Math.sin(t * 8) + 1) / 2 * 0.12, opacity: 0 }),
+  shake: (t) => ({ x: Math.sin(t * 30) * 1.5, y: Math.cos(t * 22) * 1.2, rotation: 0, scale: 0, opacity: 0 }),
+};
+
+/**
  * Interpolates position/rotation/scale/opacity between a clip's start and
  * end keyframes, through its easing curve, at an arbitrary absolute
- * timeline `time` — shared by the live preview (Timeline.js), the split
- * point calculation (ProjectModel.splitClip) and the export renderer
- * (FFmpegEngine.js) so all three agree on where a clip's animation is at
- * any given moment.
+ * timeline `time`, then layers on a continuous loop effect (if any) driven
+ * by elapsed time since the clip started — shared by the live preview
+ * (Timeline.js), the split point calculation (ProjectModel.splitClip) and
+ * the export renderer (FFmpegEngine.js) so all three agree on where a
+ * clip's animation is at any given moment.
  */
 export function getAnimatedTransform(clip, time) {
   const duration = clipDuration(clip);
   const rawT = duration > 0 ? Math.min(1, Math.max(0, (time - clip.timelineStart) / duration)) : 0;
   const t = (EASING_FUNCTIONS[clip.easing] || EASING_FUNCTIONS.linear)(rawT);
   const lerp = (a, b) => a + (b - a) * t;
-  return {
+
+  const base = {
     x: lerp(clip.startPosition.x, clip.endPosition.x),
     y: lerp(clip.startPosition.y, clip.endPosition.y),
     rotation: lerp(clip.startRotation, clip.endRotation),
     scale: lerp(clip.startScale, clip.endScale),
     opacity: lerp(clip.startOpacity, clip.endOpacity),
+  };
+
+  const loop = clip.loopEffect && LOOP_EFFECTS[clip.loopEffect];
+  if (!loop) return base;
+
+  const localTime = Math.max(0, time - clip.timelineStart);
+  const delta = loop(localTime);
+  return {
+    x: base.x + delta.x,
+    y: base.y + delta.y,
+    rotation: base.rotation + delta.rotation,
+    scale: Math.max(0, base.scale + delta.scale),
+    opacity: Math.min(1, Math.max(0, base.opacity + delta.opacity)),
   };
 }
 

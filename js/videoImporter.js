@@ -1,13 +1,19 @@
 // videoImporter.js
-// Handles importing video files into the shared project media pool,
-// rendering the Media panel grid, and a lightweight raw-source preview
-// (native controls) for scrubbing footage before it's placed on the
-// timeline. Once a clip exists on the timeline, playback/transport/
-// properties are owned by Timeline.js instead.
+// Handles importing video AND image (jpg/png/gif/etc) files into the shared
+// project media pool, rendering the Media panel grid, and a lightweight
+// raw-source preview (native controls for video, a plain <img> for images)
+// for scrubbing/previewing before it's placed on the timeline. Once a clip
+// exists on the timeline, playback/transport/properties are owned by
+// Timeline.js instead.
 
 import { qs, qsa, escapeHtml } from './utils/dom.js';
 import { eventBus } from './core/EventBus.js';
 import { projectModel } from './core/ProjectModel.js';
+
+// Images have no inherent duration, so a freshly-imported image is treated
+// as a fixed-length source of this many seconds — the same number that ends
+// up as the clip's initial on-timeline duration (see Track.js's drop handler).
+const DEFAULT_IMAGE_DURATION_S = 5;
 
 const importBtn = qs('#btn-media-import');
 const mediaEmptyState = qs('.panel-view[data-panel-view="media"] .empty-state');
@@ -18,7 +24,7 @@ const propertiesPanel = qs('#properties');
 let activeMediaId = null;
 
 /** Reads duration/width/height from a video file without playing it. */
-function probeMetadata(url) {
+function probeVideoMetadata(url) {
   return new Promise((resolve, reject) => {
     const probe = document.createElement('video');
     probe.preload = 'metadata';
@@ -28,6 +34,18 @@ function probeMetadata(url) {
       resolve({ duration: probe.duration, width: probe.videoWidth, height: probe.videoHeight });
     }, { once: true });
     probe.addEventListener('error', () => reject(new Error('Could not read video metadata')), { once: true });
+  });
+}
+
+/** Reads natural width/height from an image file. */
+function probeImageMetadata(url) {
+  return new Promise((resolve, reject) => {
+    const probe = new Image();
+    probe.src = url;
+    probe.addEventListener('load', () => {
+      resolve({ duration: DEFAULT_IMAGE_DURATION_S, width: probe.naturalWidth, height: probe.naturalHeight });
+    }, { once: true });
+    probe.addEventListener('error', () => reject(new Error('Could not read image metadata')), { once: true });
   });
 }
 
@@ -41,7 +59,7 @@ function formatDuration(seconds) {
 importBtn.addEventListener('click', () => {
   const input = document.createElement('input');
   input.type = 'file';
-  input.accept = 'video/*';
+  input.accept = 'video/*,image/*';
   input.multiple = true;
 
   input.onchange = async (e) => {
@@ -49,10 +67,11 @@ importBtn.addEventListener('click', () => {
     let lastMedia = null;
 
     for (const file of files) {
+      const isImage = file.type.startsWith('image/');
       const url = URL.createObjectURL(file);
       try {
-        const { duration, width, height } = await probeMetadata(url);
-        lastMedia = projectModel.addMedia({ name: file.name, file, url, duration, width, height });
+        const { duration, width, height } = isImage ? await probeImageMetadata(url) : await probeVideoMetadata(url);
+        lastMedia = projectModel.addMedia({ name: file.name, file, url, duration, width, height, kind: isImage ? 'image' : 'video' });
       } catch {
         URL.revokeObjectURL(url);
       }
@@ -95,9 +114,13 @@ function renderMediaList() {
     item.draggable = true;
     if (media.id === activeMediaId) item.classList.add('is-selected');
 
+    const thumbnail = media.kind === 'image'
+      ? `<img src="${escapeHtml(media.url)}" alt="" />`
+      : `<video src="${escapeHtml(media.url)}" preload="metadata" muted></video>`;
+
     item.innerHTML = `
       <div class="media-item__thumbnail">
-        <video src="${escapeHtml(media.url)}" preload="metadata" muted></video>
+        ${thumbnail}
       </div>
       <div class="media-item__title" title="${escapeHtml(media.name)}">${escapeHtml(media.name)}</div>
     `;
@@ -131,13 +154,32 @@ function selectMedia(media) {
 function previewRawMedia(media) {
   previewCanvas.innerHTML = '';
 
-  const videoEl = document.createElement('video');
-  videoEl.src = media.url;
-  videoEl.controls = true;
-  videoEl.style.width = '100%';
-  videoEl.style.height = '100%';
-  videoEl.style.objectFit = 'contain';
-  previewCanvas.appendChild(videoEl);
+  if (media.kind === 'image') {
+    const imgEl = document.createElement('img');
+    imgEl.src = media.url;
+    imgEl.style.width = '100%';
+    imgEl.style.height = '100%';
+    imgEl.style.objectFit = 'contain';
+    previewCanvas.appendChild(imgEl);
+  } else {
+    const videoEl = document.createElement('video');
+    videoEl.src = media.url;
+    videoEl.controls = true;
+    videoEl.style.width = '100%';
+    videoEl.style.height = '100%';
+    videoEl.style.objectFit = 'contain';
+    previewCanvas.appendChild(videoEl);
+  }
+
+  const durationRow = media.kind === 'image' ? '' : `
+      <div class="prop-row">
+        <span class="prop-label">Duration</span>
+        <input type="text" class="prop-input" value="${formatDuration(media.duration)}" readonly style="cursor: default;" />
+      </div>`;
+
+  const hint = media.kind === 'image'
+    ? 'Drag this image onto a layer to start editing (crop, green screen, scale, move, animation).'
+    : 'Drag this clip onto the video track to start editing (speed, crop, mute, trim).';
 
   propertiesPanel.innerHTML = `
     <div class="panel-header">
@@ -148,15 +190,11 @@ function previewRawMedia(media) {
       <div class="prop-row">
         <span class="prop-label">Name</span>
         <input type="text" class="prop-input" value="${escapeHtml(media.name)}" readonly style="cursor: default;" />
-      </div>
-      <div class="prop-row">
-        <span class="prop-label">Duration</span>
-        <input type="text" class="prop-input" value="${formatDuration(media.duration)}" readonly style="cursor: default;" />
-      </div>
+      </div>${durationRow}
     </div>
     <div class="prop-section">
       <span style="font-size: 11.5px; color: var(--text-tertiary); line-height: 1.5;">
-        Drag this clip onto the video track to start editing (speed, crop, mute, trim).
+        ${hint}
       </span>
     </div>
   `;

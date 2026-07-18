@@ -2,17 +2,20 @@
  * ImageAnimations.js
  * One-click animation presets for the Effects panel. Despite the
  * filename (left over from the original scaffold), these apply to any
- * selected clip — video or text — since position/rotation/scale/opacity
- * animation is a shared clip capability (see Timeline.js's
- * _getAnimatedTransform). Each preset is just a full patch of those
- * fields, applied via the same ProjectModel.updateClipProps every other
- * properties-panel control already uses.
+ * selected clip — video, image or text — since position/rotation/scale/
+ * opacity animation is a shared clip capability (see Timeline.js's
+ * _getAnimatedTransform). Each "Entrance / Exit" preset is just a full
+ * patch of those start/end fields, applied via the same
+ * ProjectModel.updateClipProps every other properties-panel control
+ * already uses.
  *
- * Presets that would need oscillating motion (shake, wiggle) or a 3D
- * flip aren't included — the animation engine only sweeps once from a
- * start state to an end state, it doesn't loop or flip planes.
+ * "Loop Effects" (giggle/blink/pulse/shake) are a second, independent
+ * mechanism — a single `loopEffect` field that plays continuously for the
+ * clip's whole duration (see Clip.js's LOOP_EFFECTS), rather than
+ * sweeping once from a start state to an end state like the presets
+ * below. The two can be combined freely.
  */
-import { qs } from '../utils/dom.js';
+import { qs, qsa } from '../utils/dom.js';
 import { projectModel } from '../core/ProjectModel.js';
 import { stateStore } from '../core/StateStore.js';
 
@@ -46,8 +49,18 @@ const PRESETS = [
   preset('elastic-pop', 'Elastic Pop', { startScale: 0, easing: 'elastic' }),
 ];
 
+const LOOP_PRESETS = [
+  { id: 'giggle', label: 'Giggle' },
+  { id: 'blink', label: 'Blink' },
+  { id: 'pulse', label: 'Pulse' },
+  { id: 'shake', label: 'Shake' },
+];
+
 const emptyStateEl = qs('#effects-empty-state');
+const panelsEl = qs('#effects-panels');
 const gridEl = qs('#effects-grid');
+const loopGridEl = qs('#loop-effects-grid');
+const loopNoneBtn = qs('#btn-loop-effect-none');
 
 function renderGrid() {
   gridEl.innerHTML = '';
@@ -67,13 +80,46 @@ function renderGrid() {
   });
 }
 
+function renderLoopGrid() {
+  loopGridEl.innerHTML = '';
+  LOOP_PRESETS.forEach((p) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'effect-btn';
+    btn.textContent = p.label;
+    btn.dataset.loopEffect = p.id;
+    btn.addEventListener('click', () => setLoopEffect(p.id));
+    loopGridEl.appendChild(btn);
+  });
+}
+
+function setLoopEffect(loopEffect) {
+  const clipId = stateStore.get('selectedClipId');
+  if (!clipId) return;
+  projectModel.updateClipProps(clipId, { loopEffect });
+  syncLoopActive(clipId);
+}
+
+function syncLoopActive(clipId) {
+  const clip = clipId ? projectModel.getClip(clipId) : null;
+  const active = clip ? (clip.loopEffect || 'none') : 'none';
+  qsa('.effect-btn[data-loop-effect]', loopGridEl).forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.loopEffect === active);
+  });
+  loopNoneBtn.classList.toggle('is-active', active === 'none');
+}
+
+loopNoneBtn.addEventListener('click', () => setLoopEffect('none'));
+
 function syncVisibility(clipId) {
   const clip = clipId ? projectModel.getClip(clipId) : null;
   const show = Boolean(clip);
   emptyStateEl.style.display = show ? 'none' : 'flex';
-  gridEl.style.display = show ? 'grid' : 'none';
+  panelsEl.style.display = show ? '' : 'none';
+  syncLoopActive(clipId);
 }
 
 renderGrid();
+renderLoopGrid();
 syncVisibility(stateStore.get('selectedClipId'));
 stateStore.subscribe('selectedClipId', syncVisibility);

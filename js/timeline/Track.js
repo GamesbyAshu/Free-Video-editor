@@ -36,6 +36,8 @@ export class Track {
     eventBus.on('clip:updated', (clip) => { if (clip.trackId === this.track.id) this.render(); });
     eventBus.on('clip:removed', (clip) => { if (clip.trackId === this.track.id) this.render(); });
     stateStore.subscribe('selectedClipId', () => this._updateSelectionStyles());
+
+    this.render();
   }
 
   render() {
@@ -235,7 +237,7 @@ export class Track {
         timelineStart: dropTime,
         trimIn: 0,
         trimOut: media.duration,
-        type: media.kind === 'audio' ? 'audio' : 'video',
+        type: media.kind === 'audio' ? 'audio' : media.kind === 'image' ? 'image' : 'video',
       });
       if (clip) stateStore.set({ selectedClipId: clip.id });
     });

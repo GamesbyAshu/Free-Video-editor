@@ -172,7 +172,9 @@ export class ProjectModel {
     if (!clip) return null;
 
     const media = this.getMedia(clip.mediaId);
-    const sourceDuration = media ? media.duration : Infinity;
+    // Images have no real source footage to run out of, so their on-timeline
+    // duration is only bounded by neighboring clips, not media.duration.
+    const sourceDuration = clip.type === 'image' ? Infinity : (media ? media.duration : Infinity);
     const others = track.clips.filter((c) => c.id !== clip.id).sort((a, b) => a.timelineStart - b.timelineStart);
 
     if (edge === 'in') {
@@ -253,6 +255,7 @@ export class ProjectModel {
       startOpacity: splitOpacity,
       endOpacity: originalEndOpacity,
       easing: clip.easing,
+      loopEffect: clip.loopEffect,
       type: clip.type,
       text: clip.text,
       fontSize: clip.fontSize,
@@ -356,6 +359,14 @@ export class ProjectModel {
   loadState({ tracks, mediaPool }) {
     this.mediaPool = mediaPool;
     this.tracks = tracks;
+    eventBus.emit('project:loaded');
+  }
+
+  /** Discards the current project in favor of a single blank track. Caller is
+   * responsible for revoking any mediaPool object URLs first. */
+  reset() {
+    this.mediaPool = [];
+    this.tracks = [this._createTrack()];
     eventBus.emit('project:loaded');
   }
 }

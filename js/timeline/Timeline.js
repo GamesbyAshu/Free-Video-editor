@@ -67,6 +67,10 @@ export class Timeline {
     eventBus.on('track:added', () => this._renderTracks());
     eventBus.on('track:removed', () => this._renderTracks());
     eventBus.on('project:loaded', () => this._renderTracks());
+    // Catches updates made outside the properties panel (e.g. the Effects
+    // panel's one-click presets), which otherwise wouldn't repaint the live
+    // preview until the playhead next moved.
+    eventBus.on('clip:updated', (clip) => this._refreshLayerIfActive(clip));
 
     this._renderTracks();
     this._onSelectionChanged(null);
@@ -272,7 +276,9 @@ export class Timeline {
         } else {
           const media = projectModel.getMedia(clip.mediaId);
           if (!media) return;
-          layer = clip.type === 'audio' ? this._createAudioLayer(clip, media, time) : this._createVideoLayer(clip, media, time);
+          if (clip.type === 'audio') layer = this._createAudioLayer(clip, media, time);
+          else if (clip.type === 'image') layer = this._createImageLayer(clip, media);
+          else layer = this._createVideoLayer(clip, media, time);
         }
         this._activeLayers.set(track.id, layer);
       } else {
@@ -355,6 +361,50 @@ export class Timeline {
     canvasCtx.putImageData(frame, 0, 0);
   }
 
+  /** Images are static, so unlike _createVideoLayer there's no playback to
+   * wire up — just load once and draw the chroma-key canvas once it's ready. */
+  _createImageLayer(clip, media) {
+    const wrapperEl = createEl('div', { className: 'preview-layer' });
+    const imgEl = document.createElement('img');
+    imgEl.className = 'preview-layer__video';
+    imgEl.src = media.url;
+    wrapperEl.appendChild(imgEl);
+
+    const canvasEl = document.createElement('canvas');
+    canvasEl.className = 'preview-layer__video';
+    canvasEl.style.display = 'none';
+    wrapperEl.appendChild(canvasEl);
+
+    const layer = { clip, wrapperEl, imgEl, canvasEl, canvasCtx: canvasEl.getContext('2d', { willReadFrequently: true }) };
+
+    imgEl.addEventListener('load', () => {
+      this._applyLayerStyle(layer, clip);
+    });
+
+    return layer;
+  }
+
+  /** Draws the image into its chroma-key canvas and keys out `clip.chromaKeyColor`. No-op if chroma key is off or the image hasn't decoded yet. */
+  _drawChromaImageFrame(layer) {
+    const { imgEl, canvasEl, canvasCtx, clip } = layer;
+    if (!clip.chromaKeyEnabled || !imgEl.complete || !imgEl.naturalWidth) return;
+
+    const iw = imgEl.naturalWidth;
+    const ih = imgEl.naturalHeight;
+    const scale = Math.min(1, MAX_CHROMA_DIM / Math.max(iw, ih));
+    const w = Math.max(1, Math.round(iw * scale));
+    const h = Math.max(1, Math.round(ih * scale));
+    if (canvasEl.width !== w || canvasEl.height !== h) {
+      canvasEl.width = w;
+      canvasEl.height = h;
+    }
+
+    canvasCtx.drawImage(imgEl, 0, 0, w, h);
+    const frame = canvasCtx.getImageData(0, 0, w, h);
+    applyChromaKey(frame, hexToRgb(clip.chromaKeyColor), clip.chromaKeySimilarity, clip.chromaKeySmoothness);
+    canvasCtx.putImageData(frame, 0, 0);
+  }
+
   /** Audio has nothing to paint, so its layer is a hidden wrapper around an
    * <audio> element — kept in `layer.videoEl` so the shared play/pause/seek
    * transport code (which only knows about `videoEl`) works for it too. */
@@ -416,6 +466,21 @@ export class Timeline {
       return;
     }
 
+    if (clip.type === 'image') {
+      const { top, right, bottom, left } = clip.crop;
+      const transform = `rotate(${rotation}deg)`;
+      const clipPath = `inset(${top}% ${right}% ${bottom}% ${left}%)`;
+      layer.imgEl.style.transform = transform;
+      layer.imgEl.style.clipPath = clipPath;
+      layer.canvasEl.style.transform = transform;
+      layer.canvasEl.style.clipPath = clipPath;
+
+      layer.imgEl.style.display = clip.chromaKeyEnabled ? 'none' : '';
+      layer.canvasEl.style.display = clip.chromaKeyEnabled ? '' : 'none';
+      if (clip.chromaKeyEnabled) this._drawChromaImageFrame(layer);
+      return;
+    }
+
     const masterVolume = this.volumeSlider ? this.volumeSlider.value / 100 : 0.8;
 
     if (clip.type === 'audio') {
@@ -445,7 +510,7 @@ export class Timeline {
   }
 
   _seekLayerIfNeeded(layer, clip, time, forceOverride = false) {
-    if (clip.type === 'text') return; // nothing to seek — text has no playback position
+    if (clip.type === 'text' || clip.type === 'image') return; // nothing to seek — no playback position
     const v = layer.videoEl;
     const desiredLocal = Math.max(0, clip.trimIn + (time - clip.timelineStart) * clip.speed);
     const force = forceOverride || !stateStore.get('isPlaying');
@@ -776,6 +841,10 @@ export class Timeline {
       this._renderAudioProperties(clip);
       return;
     }
+    if (clip.type === 'image') {
+      this._renderImageProperties(clip);
+      return;
+    }
 
     const media = projectModel.getMedia(clip.mediaId);
 
@@ -816,6 +885,39 @@ export class Timeline {
         </div>
       </div>
 
+      ${this._cropChromaSectionHtml(clip)}
+
+      ${this._animationSectionHtml(clip)}
+    `;
+
+    this._wireClipPropertyControls(clip);
+  }
+
+  _renderImageProperties(clip) {
+    const media = projectModel.getMedia(clip.mediaId);
+
+    this.propertiesPanel.innerHTML = `
+      <div class="panel-header"><h2>Properties</h2></div>
+      <div class="prop-section">
+        <h3>File Info</h3>
+        <div class="prop-row">
+          <span class="prop-label">Name</span>
+          <input type="text" class="prop-input" value="${escapeHtml(media ? media.name : '')}" readonly style="cursor: default;" />
+        </div>
+      </div>
+
+      ${this._cropChromaSectionHtml(clip)}
+
+      ${this._animationSectionHtml(clip)}
+    `;
+
+    this._wireCropChromaControls(clip);
+    this._wireAnimationControls(clip);
+  }
+
+  /** Shared "Crop Settings" + "Green Screen" markup used by both the video and image properties panels. */
+  _cropChromaSectionHtml(clip) {
+    return `
       <div class="prop-section">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
           <h3>Crop Settings (%)</h3>
@@ -862,11 +964,7 @@ export class Timeline {
           </div>
         </div>
       </div>
-
-      ${this._animationSectionHtml(clip)}
     `;
-
-    this._wireClipPropertyControls(clip);
   }
 
   _renderAudioProperties(clip) {
@@ -1093,6 +1191,14 @@ export class Timeline {
       this._refreshLayerIfActive(clip);
     });
 
+    this._wireCropChromaControls(clip);
+
+    // ---- Animation (start/end position, rotation, scale, opacity + easing) ----
+    this._wireAnimationControls(clip);
+  }
+
+  /** Wires the shared "Crop Settings" + "Green Screen" controls used by both the video and image properties panels. */
+  _wireCropChromaControls(clip) {
     const cropSliders = { top: qs('#crop-top'), right: qs('#crop-right'), bottom: qs('#crop-bottom'), left: qs('#crop-left') };
     const cropVals = { top: qs('#crop-top-val'), right: qs('#crop-right-val'), bottom: qs('#crop-bottom-val'), left: qs('#crop-left-val') };
 
@@ -1164,9 +1270,6 @@ export class Timeline {
       chromaSmoothnessVal.textContent = val + '%';
       chromaCommit({ chromaKeySmoothness: val });
     });
-
-    // ---- Animation (start/end position, rotation, scale, opacity + easing) ----
-    this._wireAnimationControls(clip);
   }
 
   /** Wires the shared Animation (Start/End) controls used by both the video and text properties panels. */
