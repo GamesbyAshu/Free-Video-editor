@@ -5,7 +5,7 @@
  * clip → <video> element), global transport controls, and the clip
  * properties panel.
  */
-import { qs, qsa, createEl, escapeHtml } from '../utils/dom.js';
+import { qs, qsa, createEl, escapeHtml, collapsibleSection, toggleSectionCollapsed, bindScrubInput } from '../utils/dom.js';
 import { eventBus } from '../core/EventBus.js';
 import { stateStore } from '../core/StateStore.js';
 import { projectModel } from '../core/ProjectModel.js';
@@ -34,6 +34,15 @@ export class Timeline {
     this.previewCanvas = qs('#preview-canvas');
     this.propertiesPanel = qs('#properties');
 
+    // Editing-only aid for the "Pivot Point" property — lives entirely in
+    // this DOM preview, never touches the export renderer (FFmpegEngine.js
+    // composites frames on its own offscreen canvas from project data, not
+    // from this element tree), so it can never end up in an exported video.
+    this.pivotIndicatorEl = createEl('div', { className: 'pivot-indicator' });
+    this.pivotIndicatorEl.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 2v6M12 16v6M2 12h6M16 12h6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+    this.pivotIndicatorEl.style.display = 'none';
+    this.previewCanvas.appendChild(this.pivotIndicatorEl);
+
     this.playBtnHeader = qs('#btn-play');
     this.playBtnPreview = qs('.preview-controls .icon-btn--lg');
     this.timecodeDisplay = qs('#timecode');
@@ -54,6 +63,14 @@ export class Timeline {
     this._lastTickTimestamp = 0;
     this._trackEntries = new Map(); // trackId -> { track, headerEl, laneEl, controller }
 
+    // Unsaved Transform/Opacity edits while the "Animation" keyframe editor
+    // is open on a clip — previewed live in the canvas (see
+    // _previewDraftTransform) but not written to clip.keyframes until
+    // "Save Keyframe" is clicked. Abandoned (not applied) the moment the
+    // playhead moves or the selection changes, since a draft only makes
+    // sense at the exact moment it was made for.
+    this._keyframeDraft = null;
+
     this._bindToolbar();
     this._bindTransport();
     this._bindRulerScrub();
@@ -71,6 +88,29 @@ export class Timeline {
     // panel's one-click presets), which otherwise wouldn't repaint the live
     // preview until the playhead next moved.
     eventBus.on('clip:updated', (clip) => this._refreshLayerIfActive(clip));
+
+    // Delegated so it survives the properties panel's innerHTML being
+    // replaced wholesale on every re-render (by Timeline.js or by
+    // videoImporter.js's raw-media preview) — bound once to the panel
+    // itself rather than to any section inside it.
+    this.propertiesPanel.addEventListener('click', (e) => {
+      const header = e.target.closest('.prop-section__header');
+      if (!header) return;
+      if (e.target.closest('button, input, select, label')) return; // let controls inside the header (Reset, enable checkbox) work normally
+      const section = header.closest('.prop-section');
+      if (!section) return;
+      const collapsed = toggleSectionCollapsed(section.dataset.sectionTitle);
+      section.classList.toggle('is-collapsed', collapsed);
+    });
+
+    // Closes the "+ Add Property" dropdown on an outside click — a single
+    // document-level listener added once here, rather than per-render.
+    document.addEventListener('click', (e) => {
+      const menu = qs('#prop-add-menu');
+      if (!menu || menu.style.display === 'none') return;
+      if (e.target.closest('.prop-add')) return;
+      menu.style.display = 'none';
+    });
 
     this._renderTracks();
     this._onSelectionChanged(null);
@@ -226,6 +266,7 @@ export class Timeline {
   }
 
   _onPlayheadChanged(time) {
+    this._keyframeDraft = null; // an unsaved keyframe edit only makes sense at the moment it was made for
     this._updatePlayheadPosition(time);
     this._updateTimecodeDisplay(time);
     this._syncPreviewToPlayhead(time);
@@ -262,6 +303,7 @@ export class Timeline {
 
     if (this.previewCanvas.querySelector('.preview-canvas__placeholder')) {
       this.previewCanvas.innerHTML = '';
+      this.previewCanvas.appendChild(this.pivotIndicatorEl);
     }
 
     // Reverse track order so the front-most (index 0) layer paints last (on top).
@@ -301,6 +343,7 @@ export class Timeline {
         <span>Drag a clip onto a video layer, or move the playhead over one.</span>
       </div>
     `;
+    this.previewCanvas.appendChild(this.pivotIndicatorEl);
   }
 
   _createVideoLayer(clip, media, time) {
@@ -322,6 +365,12 @@ export class Timeline {
     wrapperEl.appendChild(canvasEl);
 
     const layer = { clip, wrapperEl, videoEl, canvasEl, canvasCtx: canvasEl.getContext('2d', { willReadFrequently: true }) };
+
+    // Applied immediately (crop/rotation/pivot/chroma-toggle are plain CSS —
+    // they don't need the video to be loaded) so the very first visible
+    // frame is already styled, instead of flashing the raw, unstyled clip
+    // until 'loadedmetadata' fires moments later.
+    this._applyLayerStyle(layer, clip);
 
     videoEl.addEventListener('loadedmetadata', () => {
       this._applyLayerStyle(layer, clip);
@@ -376,6 +425,11 @@ export class Timeline {
     wrapperEl.appendChild(canvasEl);
 
     const layer = { clip, wrapperEl, imgEl, canvasEl, canvasCtx: canvasEl.getContext('2d', { willReadFrequently: true }) };
+
+    // Same reasoning as _createVideoLayer: apply immediately so the crop/
+    // rotation/pivot/chroma-toggle are already in place before the image
+    // has even decoded, rather than flashing the raw image first.
+    this._applyLayerStyle(layer, clip);
 
     imgEl.addEventListener('load', () => {
       this._applyLayerStyle(layer, clip);
@@ -438,15 +492,34 @@ export class Timeline {
     return layer;
   }
 
-  /** Interpolates position/rotation/scale/opacity between a clip's start and end keyframes, through its easing curve, at the current playhead. */
+  /** Interpolates position/rotation/scale/opacity at the current playhead. */
   _getAnimatedTransform(clip) {
     return getAnimatedTransform(clip, stateStore.get('playheadTime'));
   }
 
-  _applyLayerStyle(layer, clip) {
-    const { x, y, rotation, scale, opacity } = this._getAnimatedTransform(clip);
+  /**
+   * @param {Object} [transformOverride]  Bypasses the real interpolated
+   *        transform with an explicit one — used only to preview an
+   *        unsaved keyframe draft (see _previewDraftTransform) without
+   *        writing anything to the clip.
+   */
+  _applyLayerStyle(layer, clip, transformOverride) {
+    const { x, y, rotation, scale, opacity } = transformOverride || this._getAnimatedTransform(clip);
     layer.wrapperEl.style.transform = `translate(${x}%, ${y}%) scale(${scale})`;
     layer.wrapperEl.style.opacity = opacity;
+
+    // Video/image rotate and scale around a custom pivot (default: frame
+    // center, i.e. unchanged from before this existed) rather than always
+    // the frame's own center — see the "Pivot Point" property. Both the
+    // wrapper (translate+scale) and the rotating inner element need the
+    // *same* transform-origin for rotation and scale to pivot from the
+    // same absolute point, since both boxes are identically frame-sized.
+    let pivotOrigin = '';
+    if (clip.type === 'video' || clip.type === 'image') {
+      const pivot = clip.pivot || { x: 50, y: 50 };
+      pivotOrigin = `${pivot.x}% ${pivot.y}%`;
+    }
+    layer.wrapperEl.style.transformOrigin = pivotOrigin;
 
     if (clip.type === 'text') {
       layer.textBoxEl.textContent = clip.text;
@@ -471,8 +544,10 @@ export class Timeline {
       const transform = `rotate(${rotation}deg)`;
       const clipPath = `inset(${top}% ${right}% ${bottom}% ${left}%)`;
       layer.imgEl.style.transform = transform;
+      layer.imgEl.style.transformOrigin = pivotOrigin;
       layer.imgEl.style.clipPath = clipPath;
       layer.canvasEl.style.transform = transform;
+      layer.canvasEl.style.transformOrigin = pivotOrigin;
       layer.canvasEl.style.clipPath = clipPath;
 
       layer.imgEl.style.display = clip.chromaKeyEnabled ? 'none' : '';
@@ -500,8 +575,10 @@ export class Timeline {
     const transform = `rotate(${rotation}deg)`;
     const clipPath = `inset(${top}% ${right}% ${bottom}% ${left}%)`;
     layer.videoEl.style.transform = transform;
+    layer.videoEl.style.transformOrigin = pivotOrigin;
     layer.videoEl.style.clipPath = clipPath;
     layer.canvasEl.style.transform = transform;
+    layer.canvasEl.style.transformOrigin = pivotOrigin;
     layer.canvasEl.style.clipPath = clipPath;
 
     layer.videoEl.style.display = clip.chromaKeyEnabled ? 'none' : '';
@@ -526,6 +603,79 @@ export class Timeline {
       this._applyLayerStyle(layer, clip);
       this._seekLayerIfNeeded(layer, clip, stateStore.get('playheadTime'));
     }
+  }
+
+  /** The value Transform/Opacity fields show while editing a keyframe: the in-progress draft if there is one, else whatever's actually interpolated at the playhead right now. */
+  _getDraftOrInterpolated(clip) {
+    return this._keyframeDraft || this._getAnimatedTransform(clip);
+  }
+
+  /** Live-previews an unsaved keyframe draft in the canvas, if this clip is the one currently on-screen. Never touches clip data — see _saveKeyframeAtPlayhead for that. */
+  _previewDraftTransform(clip) {
+    const layer = this._activeLayers.get(clip.trackId);
+    if (layer && layer.clip.id === clip.id && this._keyframeDraft) {
+      this._applyLayerStyle(layer, clip, this._keyframeDraft);
+    }
+  }
+
+  /** Merges a partial change into the draft (seeded from the current interpolated value the first time) and live-previews it. */
+  _updateKeyframeDraft(clip, patch) {
+    this._keyframeDraft = { ...this._getDraftOrInterpolated(clip), ...patch };
+    this._previewDraftTransform(clip);
+  }
+
+  /**
+   * Inserts (or, if one already exists within a fraction of a second,
+   * updates) a keyframe at `localTime` (seconds since the clip's own
+   * start), using the current draft/interpolated x/y/rotation/scale/opacity
+   * and the given easing. Clears the draft afterward — it's now real data.
+   */
+  _saveKeyframeAt(clip, localTime, easing) {
+    const clampedTime = Math.max(0, Math.min(clipDuration(clip), localTime));
+    const values = this._getDraftOrInterpolated(clip);
+    const existing = (clip.keyframes || []).slice();
+    const idx = existing.findIndex((k) => Math.abs(k.time - clampedTime) < 0.03);
+    const newKeyframe = { time: clampedTime, x: values.x, y: values.y, rotation: values.rotation, scale: values.scale, opacity: values.opacity, easing };
+    if (idx >= 0) existing[idx] = newKeyframe;
+    else existing.push(newKeyframe);
+    existing.sort((a, b) => a.time - b.time);
+
+    this._keyframeDraft = null;
+    const updated = projectModel.updateClipProps(clip.id, { keyframes: existing });
+    this._refreshLayerIfActive(updated);
+    this._renderClipProperties(updated);
+  }
+
+  /** Saves at the current playhead's position within the clip — see _saveKeyframeAt. */
+  _saveKeyframeAtPlayhead(clip, easing) {
+    this._saveKeyframeAt(clip, stateStore.get('playheadTime') - clip.timelineStart, easing);
+  }
+
+  /** The Animation section's Easing dropdown, if that property is currently added — else 'linear'. */
+  _currentEasingSelection() {
+    return qs('#prop-easing')?.value || 'linear';
+  }
+
+  /** A start (0s) + end (clip duration) keyframe pair, both holding the clip's current static pose — so a freshly-animated (or Clear All'd) clip always has its two bookends, no motion until the user changes one. */
+  _seedAnimationKeyframes(clip) {
+    const pose = { x: clip.startPosition.x, y: clip.startPosition.y, rotation: clip.startRotation, scale: clip.startScale, opacity: clip.startOpacity };
+    return [
+      { time: 0, ...pose, easing: 'linear' },
+      { time: clipDuration(clip), ...pose, easing: 'linear' },
+    ];
+  }
+
+  /** Removes one keyframe (matched by its exact time) and re-renders. */
+  _deleteKeyframe(clip, time) {
+    const keyframes = (clip.keyframes || []).filter((k) => k.time !== time);
+    this._keyframeDraft = null;
+    const updated = projectModel.updateClipProps(clip.id, { keyframes });
+    this._refreshLayerIfActive(updated);
+    this._renderClipProperties(updated);
+  }
+
+  _formatKeyframeTime(seconds) {
+    return `${seconds.toFixed(2)}s`;
   }
 
   _setTransportEnabled(enabled) {
@@ -679,12 +829,27 @@ export class Timeline {
     if (this.headerSplitBtn) this.headerSplitBtn.disabled = !clipId;
     if (this.deleteBtn) this.deleteBtn.disabled = !clipId;
 
+    this._keyframeDraft = null; // a draft belongs to whichever clip was selected when it was made
     const clip = clipId ? projectModel.getClip(clipId) : null;
+    this._updatePivotIndicator(clip);
     if (!clip) {
       this._renderEmptyProperties();
       return;
     }
     this._renderClipProperties(clip);
+  }
+
+  /** Positions (or hides) the Pivot Point editing aid over the preview canvas. */
+  _updatePivotIndicator(clip) {
+    const show = clip && (clip.type === 'video' || clip.type === 'image') && (clip.enabledProperties || []).includes('pivot');
+    if (!show) {
+      this.pivotIndicatorEl.style.display = 'none';
+      return;
+    }
+    const pivot = clip.pivot || { x: 50, y: 50 };
+    this.pivotIndicatorEl.style.left = `${pivot.x}%`;
+    this.pivotIndicatorEl.style.top = `${pivot.y}%`;
+    this.pivotIndicatorEl.style.display = '';
   }
 
   _renderEmptyProperties() {
@@ -700,229 +865,410 @@ export class Timeline {
     `;
   }
 
-  _renderTextProperties(clip) {
+  /**
+   * Properties are organized Unity-Inspector-style: a fixed, non-removable
+   * base section (what the clip fundamentally is — its source file, or its
+   * text content), plus a catalog of optional property "components" the
+   * clip can opt into via the "+ Add Property" control at the bottom and
+   * drop again via the × on that section's header. Adding a new property
+   * type in the future just means adding one more descriptor to the
+   * relevant _*Catalog() array below — no other wiring changes needed.
+   */
+  _renderClipProperties(clip) {
+    const base = this._basePropertyFor(clip);
+    const hasTransform = clip.type !== 'audio'; // audio has nothing on-screen to move/rotate/scale
+    const catalog = this._propertyCatalogFor(clip);
+    const enabled = clip.enabledProperties || [];
+    const enabledDescs = catalog.filter((d) => enabled.includes(d.id));
+    const availableDescs = catalog.filter((d) => !enabled.includes(d.id));
+
+    const sectionsHtml = enabledDescs.map((d) => {
+      const removeBtn = `<button class="prop-section__remove" data-remove-prop="${d.id}" title="Remove property" type="button">&times;</button>`;
+      const extra = (d.headerExtraHtml ? d.headerExtraHtml(clip) : '') + removeBtn;
+      return collapsibleSection(d.title, d.bodyHtml(clip), extra);
+    }).join('');
+
+    const transformHtml = hasTransform
+      ? collapsibleSection('Transform', this._transformBodyHtml(clip), `<button class="preset-btn" id="btn-position-reset" style="margin-top: 0; padding: 2px 6px;">Reset</button>`)
+      : '';
+
     this.propertiesPanel.innerHTML = `
       <div class="panel-header"><h2>Properties</h2></div>
-      <div class="prop-section">
-        <h3>Text</h3>
-        <textarea id="prop-text" class="prop-input" rows="3" style="width: 100%; resize: vertical;">${escapeHtml(clip.text)}</textarea>
-      </div>
-
-      <div class="prop-section">
-        <h3>Style</h3>
-        <div class="prop-row">
-          <span class="prop-label">Font</span>
-          <div class="prop-field">
-            <select id="prop-font" class="prop-input" style="cursor: pointer;">
-              ${FONT_OPTIONS.map((f) => `<option value="${escapeHtml(f.value)}" ${f.value === clip.fontFamily ? 'selected' : ''}>${escapeHtml(f.label)}</option>`).join('')}
-            </select>
-          </div>
-        </div>
-        <div class="prop-row">
-          <span class="prop-label">Size</span>
-          <div class="prop-field">
-            <input type="range" id="prop-fontsize" min="2" max="20" step="0.5" value="${clip.fontSize}" />
-            <span class="prop-val" id="fontsize-val">${clip.fontSize}%</span>
-          </div>
-        </div>
-        <div class="prop-row">
-          <span class="prop-label">Color</span>
-          <div class="prop-field" style="justify-content: flex-start;">
-            <input type="color" id="prop-color" value="${clip.color}" style="width: 36px; height: 26px; padding: 0; border: none; background: none; cursor: pointer;" />
-          </div>
-        </div>
-        <div class="prop-row">
-          <span class="prop-label">Style</span>
-          <div class="prop-field" style="justify-content: flex-start; gap: 16px;">
-            <label style="display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-secondary); cursor: pointer;">
-              <input type="checkbox" id="prop-bold" ${clip.bold ? 'checked' : ''} style="cursor: pointer; width: 16px; height: 16px;" /> Bold
-            </label>
-            <label style="display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-secondary); cursor: pointer;">
-              <input type="checkbox" id="prop-italic" ${clip.italic ? 'checked' : ''} style="cursor: pointer; width: 16px; height: 16px;" /> Italic
-            </label>
-          </div>
-        </div>
-        <div class="prop-row">
-          <span class="prop-label">Outline</span>
-          <div class="prop-field" style="justify-content: flex-start;">
-            <input type="checkbox" id="prop-outline" ${clip.outline ? 'checked' : ''} style="cursor: pointer; width: 16px; height: 16px;" />
-          </div>
-        </div>
-        <div class="prop-row">
-          <span class="prop-label">Align</span>
-          <div class="preset-btns" style="margin-top: 0;">
-            <button class="preset-btn" data-align="left">Left</button>
-            <button class="preset-btn" data-align="center">Center</button>
-            <button class="preset-btn" data-align="right">Right</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="prop-section">
-        <h3>Background Fill</h3>
-        <div class="prop-row">
-          <span class="prop-label">Enable</span>
-          <div class="prop-field" style="justify-content: flex-start;">
-            <input type="checkbox" id="prop-bg-enabled" ${clip.bgEnabled ? 'checked' : ''} style="cursor: pointer; width: 16px; height: 16px;" />
-          </div>
-        </div>
-        <div class="prop-row">
-          <span class="prop-label">Color</span>
-          <div class="prop-field" style="justify-content: flex-start;">
-            <input type="color" id="prop-bg-color" value="${clip.bgColor}" style="width: 36px; height: 26px; padding: 0; border: none; background: none; cursor: pointer;" />
-          </div>
-        </div>
-        <div class="prop-row">
-          <span class="prop-label">Opacity</span>
-          <div class="prop-field">
-            <input type="range" id="prop-bg-opacity" min="0" max="100" step="1" value="${clip.bgOpacity}" />
-            <span class="prop-val" id="bg-opacity-val">${clip.bgOpacity}%</span>
-          </div>
-        </div>
-      </div>
-
-      ${this._animationSectionHtml(clip)}
+      ${collapsibleSection(base.title, base.bodyHtml(clip))}
+      ${transformHtml}
+      ${sectionsHtml}
+      ${this._addPropertyHtml(availableDescs)}
     `;
 
-    this._wireTextPropertyControls(clip);
+    base.wire(clip);
+    if (hasTransform) this._wireTransformControls(clip);
+    enabledDescs.forEach((d) => d.wire(clip));
+    this._wireAddPropertyControls(clip, catalog);
+    this._updatePivotIndicator(clip);
   }
 
-  _wireTextPropertyControls(clip) {
-    const commit = (patch) => {
-      Object.assign(clip, patch);
-      projectModel.updateClipProps(clip.id, patch);
-      this._refreshLayerIfActive(clip);
+  /**
+   * Always-visible, non-removable Position/Rotation/Scale — like Unity's
+   * Transform component. Unity-style scrub-to-drag / click-to-type number
+   * fields (see bindScrubInput) rather than sliders.
+   *
+   * Without the "Animation" property added, this is the clip's one static
+   * pose (clip.startPosition/startRotation/startScale). With Animation
+   * added, it instead shows/edits whatever's interpolated *at the current
+   * playhead* — tweak it, then hit "Save Keyframe" in the Animation
+   * section below to lock that moment in (see _wireTransformControls).
+   */
+  _transformBodyHtml(clip) {
+    const hasAnimation = (clip.enabledProperties || []).includes('animation');
+    const values = hasAnimation ? this._getDraftOrInterpolated(clip) : { x: clip.startPosition.x, y: clip.startPosition.y, rotation: clip.startRotation, scale: clip.startScale };
+    const hint = hasAnimation
+      ? `<p style="font-size: 11px; color: var(--text-tertiary); margin: -4px 0 12px; line-height: 1.5;">Showing the pose at the current playhead. Adjust it, then use "Save Keyframe" in Animation below to lock it in — moving the playhead without saving discards the change.</p>`
+      : '';
+    return `
+      ${hint}
+      <div class="prop-row">
+        <span class="prop-label">Position X</span>
+        <div class="prop-field" style="justify-content: flex-start;">
+          <input type="text" inputmode="decimal" class="scrub-input" id="prop-transform-pos-x" value="${values.x}" />
+          <span class="scrub-input__suffix">%</span>
+        </div>
+      </div>
+      <div class="prop-row">
+        <span class="prop-label">Position Y</span>
+        <div class="prop-field" style="justify-content: flex-start;">
+          <input type="text" inputmode="decimal" class="scrub-input" id="prop-transform-pos-y" value="${values.y}" />
+          <span class="scrub-input__suffix">%</span>
+        </div>
+      </div>
+      <div class="prop-row">
+        <span class="prop-label">Rotation</span>
+        <div class="prop-field" style="justify-content: flex-start;">
+          <input type="text" inputmode="decimal" class="scrub-input" id="prop-transform-rotation" value="${values.rotation}" />
+          <span class="scrub-input__suffix">°</span>
+        </div>
+      </div>
+      <div class="prop-row">
+        <span class="prop-label">Scale</span>
+        <div class="prop-field" style="justify-content: flex-start;">
+          <input type="text" inputmode="decimal" class="scrub-input" id="prop-transform-scale" value="${Math.round(values.scale * 100)}" />
+          <span class="scrub-input__suffix">%</span>
+        </div>
+      </div>
+      ${hasAnimation ? `
+      <div class="prop-row" style="margin-top: 4px;">
+        <span class="prop-label"></span>
+        <div class="prop-field" style="justify-content: flex-start; gap: 8px;">
+          <button class="preset-btn" id="btn-save-start" style="margin-top: 0;" type="button">Save as Start</button>
+          <button class="preset-btn" id="btn-save-end" style="margin-top: 0;" type="button">Save as End</button>
+        </div>
+      </div>
+      ` : ''}
+    `;
+  }
+
+  /**
+   * Wires the Transform fields. Without "Animation" added, End is kept
+   * locked to Start so there's no invisible motion hiding behind a
+   * collapsed/removed Animation section, and edits commit straight to the
+   * clip. With Animation added, edits go into the unsaved keyframe draft
+   * instead (live-previewed, not persisted) — see _updateKeyframeDraft and
+   * the Animation section's "Save Keyframe" button.
+   */
+  _wireTransformControls(clip) {
+    const hasAnimation = (clip.enabledProperties || []).includes('animation');
+
+    const commitStart = (patch) => {
+      const full = { ...patch };
+      if (patch.startPosition) full.endPosition = { ...patch.startPosition };
+      if (patch.startRotation !== undefined) full.endRotation = patch.startRotation;
+      if (patch.startScale !== undefined) full.endScale = patch.startScale;
+      this._commitClipPatch(clip, full);
     };
 
-    qs('#prop-text').addEventListener('input', (e) => commit({ text: e.target.value }));
-    qs('#prop-font').addEventListener('change', (e) => commit({ fontFamily: e.target.value }));
+    if (hasAnimation) {
+      bindScrubInput(qs('#prop-transform-pos-x'), { step: 0.5, onChange: (value) => this._updateKeyframeDraft(clip, { x: value }) });
+      bindScrubInput(qs('#prop-transform-pos-y'), { step: 0.5, onChange: (value) => this._updateKeyframeDraft(clip, { y: value }) });
+      bindScrubInput(qs('#prop-transform-rotation'), { step: 0.5, onChange: (value) => this._updateKeyframeDraft(clip, { rotation: value }) });
+      bindScrubInput(qs('#prop-transform-scale'), { step: 0.5, min: 0, onChange: (value) => this._updateKeyframeDraft(clip, { scale: value / 100 }) });
 
-    const fontSizeSlider = qs('#prop-fontsize');
-    const fontSizeVal = qs('#fontsize-val');
-    fontSizeSlider.addEventListener('input', (e) => {
-      const fontSize = parseFloat(e.target.value);
-      fontSizeVal.textContent = fontSize + '%';
-      commit({ fontSize });
-    });
-
-    qs('#prop-color').addEventListener('input', (e) => commit({ color: e.target.value }));
-    qs('#prop-bold').addEventListener('change', (e) => commit({ bold: e.target.checked }));
-    qs('#prop-italic').addEventListener('change', (e) => commit({ italic: e.target.checked }));
-    qs('#prop-outline').addEventListener('change', (e) => commit({ outline: e.target.checked }));
-
-    qs('#prop-bg-enabled').addEventListener('change', (e) => commit({ bgEnabled: e.target.checked }));
-    qs('#prop-bg-color').addEventListener('input', (e) => commit({ bgColor: e.target.value }));
-    const bgOpacitySlider = qs('#prop-bg-opacity');
-    const bgOpacityVal = qs('#bg-opacity-val');
-    bgOpacitySlider.addEventListener('input', (e) => {
-      const bgOpacity = parseInt(e.target.value, 10);
-      bgOpacityVal.textContent = bgOpacity + '%';
-      commit({ bgOpacity });
-    });
-
-    const alignBtns = qsa('.preset-btn[data-align]');
-    alignBtns.forEach((btn) => {
-      btn.classList.toggle('is-active', btn.dataset.align === clip.align);
-      btn.addEventListener('click', () => {
-        commit({ align: btn.dataset.align });
-        alignBtns.forEach((b) => b.classList.toggle('is-active', b === btn));
+      qs('#btn-position-reset').addEventListener('click', () => {
+        qs('#prop-transform-pos-x').value = '0';
+        qs('#prop-transform-pos-y').value = '0';
+        qs('#prop-transform-rotation').value = '0';
+        qs('#prop-transform-scale').value = '100';
+        this._updateKeyframeDraft(clip, { x: 0, y: 0, rotation: 0, scale: 1 });
       });
+
+      // Quick shortcuts for the clip's two guaranteed bookend keyframes —
+      // saves whatever Transform/Opacity currently show directly to 0s or
+      // to the clip's end, without having to scrub the playhead there first.
+      qs('#btn-save-start').addEventListener('click', () => {
+        this._saveKeyframeAt(clip, 0, this._currentEasingSelection());
+      });
+      qs('#btn-save-end').addEventListener('click', () => {
+        this._saveKeyframeAt(clip, clipDuration(clip), this._currentEasingSelection());
+      });
+      return;
+    }
+
+    bindScrubInput(qs('#prop-transform-pos-x'), {
+      step: 0.5,
+      onChange: (value) => commitStart({ startPosition: { ...clip.startPosition, x: value } }),
+    });
+    bindScrubInput(qs('#prop-transform-pos-y'), {
+      step: 0.5,
+      onChange: (value) => commitStart({ startPosition: { ...clip.startPosition, y: value } }),
+    });
+    bindScrubInput(qs('#prop-transform-rotation'), {
+      step: 0.5,
+      onChange: (value) => commitStart({ startRotation: value }),
+    });
+    bindScrubInput(qs('#prop-transform-scale'), {
+      step: 0.5,
+      min: 0,
+      onChange: (value) => commitStart({ startScale: value / 100 }),
     });
 
-    this._wireAnimationControls(clip);
+    qs('#btn-position-reset').addEventListener('click', () => {
+      qs('#prop-transform-pos-x').value = '0';
+      qs('#prop-transform-pos-y').value = '0';
+      qs('#prop-transform-rotation').value = '0';
+      qs('#prop-transform-scale').value = '100';
+      commitStart({ startPosition: { x: 0, y: 0 }, startRotation: 0, startScale: 1 });
+    });
   }
 
-  _renderClipProperties(clip) {
+  /** The always-present, non-removable section — what the clip fundamentally is. */
+  _basePropertyFor(clip) {
     if (clip.type === 'text') {
-      this._renderTextProperties(clip);
-      return;
+      return {
+        title: 'Text',
+        bodyHtml: (c) => `<textarea id="prop-text" class="prop-input" rows="3" style="width: 100%; resize: vertical;">${escapeHtml(c.text)}</textarea>`,
+        wire: (c) => {
+          qs('#prop-text').addEventListener('input', (e) => this._commitClipPatch(c, { text: e.target.value }));
+        },
+      };
     }
-    if (clip.type === 'audio') {
-      this._renderAudioProperties(clip);
-      return;
-    }
-    if (clip.type === 'image') {
-      this._renderImageProperties(clip);
-      return;
-    }
-
-    const media = projectModel.getMedia(clip.mediaId);
-
-    this.propertiesPanel.innerHTML = `
-      <div class="panel-header"><h2>Properties</h2></div>
-      <div class="prop-section">
-        <h3>File Info</h3>
-        <div class="prop-row">
-          <span class="prop-label">Name</span>
-          <input type="text" class="prop-input" value="${escapeHtml(media ? media.name : '')}" readonly style="cursor: default;" />
-        </div>
-      </div>
-
-      <div class="prop-section">
-        <h3>Speed Controls</h3>
-        <div class="prop-row">
-          <span class="prop-label">Speed</span>
-          <div class="prop-field">
-            <input type="range" id="prop-speed" min="0.25" max="4" step="0.05" value="${clip.speed}" />
-            <span class="prop-val" id="speed-val">${clip.speed.toFixed(2)}x</span>
+    return {
+      title: 'File Info',
+      bodyHtml: (c) => {
+        const media = projectModel.getMedia(c.mediaId);
+        return `
+          <div class="prop-row">
+            <span class="prop-label">Name</span>
+            <input type="text" class="prop-input" value="${escapeHtml(media ? media.name : '')}" readonly style="cursor: default;" />
           </div>
-        </div>
-        <div class="preset-btns">
-          <button class="preset-btn" data-speed="0.5">0.5x</button>
-          <button class="preset-btn" data-speed="1.0">1.0x</button>
-          <button class="preset-btn" data-speed="1.5">1.5x</button>
-          <button class="preset-btn" data-speed="2.0">2.0x</button>
-        </div>
-      </div>
-
-      <div class="prop-section">
-        <h3>Audio Controls</h3>
-        <div class="prop-row">
-          <span class="prop-label">Mute Audio</span>
-          <div class="prop-field" style="justify-content: flex-start;">
-            <input type="checkbox" id="prop-mute" ${clip.muted ? 'checked' : ''} style="cursor: pointer; width: 16px; height: 16px;" />
-          </div>
-        </div>
-      </div>
-
-      ${this._cropChromaSectionHtml(clip)}
-
-      ${this._animationSectionHtml(clip)}
-    `;
-
-    this._wireClipPropertyControls(clip);
+        `;
+      },
+      wire: () => {},
+    };
   }
 
-  _renderImageProperties(clip) {
-    const media = projectModel.getMedia(clip.mediaId);
-
-    this.propertiesPanel.innerHTML = `
-      <div class="panel-header"><h2>Properties</h2></div>
-      <div class="prop-section">
-        <h3>File Info</h3>
-        <div class="prop-row">
-          <span class="prop-label">Name</span>
-          <input type="text" class="prop-input" value="${escapeHtml(media ? media.name : '')}" readonly style="cursor: default;" />
-        </div>
-      </div>
-
-      ${this._cropChromaSectionHtml(clip)}
-
-      ${this._animationSectionHtml(clip)}
-    `;
-
-    this._wireCropChromaControls(clip);
-    this._wireAnimationControls(clip);
+  /** The catalog of optional property "components" available for a clip's type. */
+  _propertyCatalogFor(clip) {
+    if (clip.type === 'video') return this._videoCatalog();
+    if (clip.type === 'image') return this._imageCatalog();
+    if (clip.type === 'text') return this._textCatalog();
+    if (clip.type === 'audio') return this._audioCatalog();
+    return [];
   }
 
-  /** Shared "Crop Settings" + "Green Screen" markup used by both the video and image properties panels. */
-  _cropChromaSectionHtml(clip) {
-    return `
-      <div class="prop-section">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-          <h3>Crop Settings (%)</h3>
-          <button class="preset-btn" id="btn-crop-reset" style="margin-top: 0; padding: 2px 6px;">Reset</button>
-        </div>
+  _videoCatalog() {
+    return [
+      {
+        id: 'speed',
+        title: 'Speed Controls',
+        bodyHtml: (clip) => `
+          <div class="prop-row">
+            <span class="prop-label">Speed</span>
+            <div class="prop-field">
+              <input type="range" id="prop-speed" min="0.25" max="4" step="0.05" value="${clip.speed}" />
+              <span class="prop-val" id="speed-val">${clip.speed.toFixed(2)}x</span>
+            </div>
+          </div>
+          <div class="preset-btns">
+            <button class="preset-btn" data-speed="0.5">0.5x</button>
+            <button class="preset-btn" data-speed="1.0">1.0x</button>
+            <button class="preset-btn" data-speed="1.5">1.5x</button>
+            <button class="preset-btn" data-speed="2.0">2.0x</button>
+          </div>
+        `,
+        wire: (clip) => this._wireSpeedControls(clip),
+        reset: () => ({ speed: 1 }),
+      },
+      {
+        id: 'mute',
+        title: 'Audio Controls',
+        bodyHtml: (clip) => `
+          <div class="prop-row">
+            <span class="prop-label">Mute Audio</span>
+            <div class="prop-field" style="justify-content: flex-start;">
+              <input type="checkbox" id="prop-mute" ${clip.muted ? 'checked' : ''} style="cursor: pointer; width: 16px; height: 16px;" />
+            </div>
+          </div>
+        `,
+        wire: (clip) => this._wireMuteControls(clip),
+        reset: () => ({ muted: false }),
+      },
+      this._cropCatalogEntry(),
+      this._chromaCatalogEntry(),
+      this._pivotCatalogEntry(),
+      this._animationCatalogEntry(),
+    ];
+  }
+
+  _imageCatalog() {
+    return [this._cropCatalogEntry(), this._chromaCatalogEntry(), this._pivotCatalogEntry(), this._animationCatalogEntry()];
+  }
+
+  _textCatalog() {
+    return [
+      {
+        id: 'style',
+        title: 'Style',
+        bodyHtml: (clip) => `
+          <div class="prop-row">
+            <span class="prop-label">Font</span>
+            <div class="prop-field">
+              <select id="prop-font" class="prop-input" style="cursor: pointer;">
+                ${FONT_OPTIONS.map((f) => `<option value="${escapeHtml(f.value)}" ${f.value === clip.fontFamily ? 'selected' : ''}>${escapeHtml(f.label)}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          <div class="prop-row">
+            <span class="prop-label">Size</span>
+            <div class="prop-field">
+              <input type="range" id="prop-fontsize" min="2" max="20" step="0.5" value="${clip.fontSize}" />
+              <span class="prop-val" id="fontsize-val">${clip.fontSize}%</span>
+            </div>
+          </div>
+          <div class="prop-row">
+            <span class="prop-label">Color</span>
+            <div class="prop-field" style="justify-content: flex-start;">
+              <input type="color" id="prop-color" value="${clip.color}" style="width: 36px; height: 26px; padding: 0; border: none; background: none; cursor: pointer;" />
+            </div>
+          </div>
+          <div class="prop-row">
+            <span class="prop-label">Style</span>
+            <div class="prop-field" style="justify-content: flex-start; gap: 16px;">
+              <label style="display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-secondary); cursor: pointer;">
+                <input type="checkbox" id="prop-bold" ${clip.bold ? 'checked' : ''} style="cursor: pointer; width: 16px; height: 16px;" /> Bold
+              </label>
+              <label style="display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-secondary); cursor: pointer;">
+                <input type="checkbox" id="prop-italic" ${clip.italic ? 'checked' : ''} style="cursor: pointer; width: 16px; height: 16px;" /> Italic
+              </label>
+            </div>
+          </div>
+          <div class="prop-row">
+            <span class="prop-label">Outline</span>
+            <div class="prop-field" style="justify-content: flex-start;">
+              <input type="checkbox" id="prop-outline" ${clip.outline ? 'checked' : ''} style="cursor: pointer; width: 16px; height: 16px;" />
+            </div>
+          </div>
+          <div class="prop-row">
+            <span class="prop-label">Align</span>
+            <div class="preset-btns" style="margin-top: 0;">
+              <button class="preset-btn" data-align="left">Left</button>
+              <button class="preset-btn" data-align="center">Center</button>
+              <button class="preset-btn" data-align="right">Right</button>
+            </div>
+          </div>
+        `,
+        wire: (clip) => this._wireStyleControls(clip),
+        reset: () => ({ fontSize: 8, fontFamily: FONT_OPTIONS[0].value, color: '#ffffff', bold: true, italic: false, align: 'center', outline: true }),
+      },
+      {
+        id: 'background',
+        title: 'Background Fill',
+        bodyHtml: (clip) => `
+          <div class="prop-row">
+            <span class="prop-label">Enable</span>
+            <div class="prop-field" style="justify-content: flex-start;">
+              <input type="checkbox" id="prop-bg-enabled" ${clip.bgEnabled ? 'checked' : ''} style="cursor: pointer; width: 16px; height: 16px;" />
+            </div>
+          </div>
+          <div class="prop-row">
+            <span class="prop-label">Color</span>
+            <div class="prop-field" style="justify-content: flex-start;">
+              <input type="color" id="prop-bg-color" value="${clip.bgColor}" style="width: 36px; height: 26px; padding: 0; border: none; background: none; cursor: pointer;" />
+            </div>
+          </div>
+          <div class="prop-row">
+            <span class="prop-label">Opacity</span>
+            <div class="prop-field">
+              <input type="range" id="prop-bg-opacity" min="0" max="100" step="1" value="${clip.bgOpacity}" />
+              <span class="prop-val" id="bg-opacity-val">${clip.bgOpacity}%</span>
+            </div>
+          </div>
+        `,
+        wire: (clip) => this._wireBackgroundControls(clip),
+        reset: () => ({ bgEnabled: false, bgColor: '#000000', bgOpacity: 60 }),
+      },
+      this._animationCatalogEntry(),
+    ];
+  }
+
+  _audioCatalog() {
+    return [
+      {
+        id: 'volume',
+        title: 'Volume',
+        bodyHtml: (clip) => `
+          <div class="prop-row">
+            <span class="prop-label">Level</span>
+            <div class="prop-field">
+              <input type="range" id="prop-volume" min="0" max="200" step="1" value="${Math.round(clip.volume * 100)}" />
+              <span class="prop-val" id="volume-val">${Math.round(clip.volume * 100)}%</span>
+            </div>
+          </div>
+          <div class="prop-row">
+            <span class="prop-label">Mute</span>
+            <div class="prop-field" style="justify-content: flex-start;">
+              <input type="checkbox" id="prop-mute" ${clip.muted ? 'checked' : ''} style="cursor: pointer; width: 16px; height: 16px;" />
+            </div>
+          </div>
+        `,
+        wire: (clip) => this._wireVolumeControls(clip),
+        reset: () => ({ volume: 1, muted: false }),
+      },
+      {
+        id: 'fade',
+        title: 'Fade',
+        bodyHtml: (clip) => {
+          const duration = clipDuration(clip);
+          const maxFade = Math.max(0.1, duration / 2);
+          const fadeIn = Math.min(clip.fadeInDuration, maxFade);
+          const fadeOut = Math.min(clip.fadeOutDuration, maxFade);
+          return `
+            <div class="prop-row">
+              <span class="prop-label">Fade In</span>
+              <div class="prop-field">
+                <input type="range" id="prop-fade-in" min="0" max="${maxFade}" step="0.05" value="${fadeIn}" />
+                <span class="prop-val" id="fade-in-val">${fadeIn.toFixed(2)}s</span>
+              </div>
+            </div>
+            <div class="prop-row">
+              <span class="prop-label">Fade Out</span>
+              <div class="prop-field">
+                <input type="range" id="prop-fade-out" min="0" max="${maxFade}" step="0.05" value="${fadeOut}" />
+                <span class="prop-val" id="fade-out-val">${fadeOut.toFixed(2)}s</span>
+              </div>
+            </div>
+          `;
+        },
+        wire: (clip) => this._wireFadeControls(clip),
+        reset: () => ({ fadeInDuration: 0, fadeOutDuration: 0 }),
+      },
+    ];
+  }
+
+  /** Shared "Crop Settings" catalog entry — used by both video and image clips. */
+  _cropCatalogEntry() {
+    return {
+      id: 'crop',
+      title: 'Crop Settings (%)',
+      headerExtraHtml: () => `<button class="preset-btn" id="btn-crop-reset" style="margin-top: 0; padding: 2px 6px;">Reset</button>`,
+      bodyHtml: (clip) => `
         ${['top', 'right', 'bottom', 'left'].map((side) => `
           <div class="prop-row">
             <span class="prop-label">${side[0].toUpperCase()}${side.slice(1)}</span>
@@ -932,13 +1278,19 @@ export class Timeline {
             </div>
           </div>
         `).join('')}
-      </div>
+      `,
+      wire: (clip) => this._wireCropControls(clip),
+      reset: () => ({ crop: { top: 0, right: 0, bottom: 0, left: 0 } }),
+    };
+  }
 
-      <div class="prop-section">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-          <h3>Green Screen</h3>
-          <input type="checkbox" id="prop-chroma-enabled" ${clip.chromaKeyEnabled ? 'checked' : ''} style="cursor: pointer; width: 16px; height: 16px;" />
-        </div>
+  /** Shared "Green Screen" catalog entry — used by both video and image clips. */
+  _chromaCatalogEntry() {
+    return {
+      id: 'chroma',
+      title: 'Green Screen',
+      headerExtraHtml: (clip) => `<input type="checkbox" id="prop-chroma-enabled" ${clip.chromaKeyEnabled ? 'checked' : ''} style="cursor: pointer; width: 16px; height: 16px;" />`,
+      bodyHtml: (clip) => `
         <div id="chroma-controls" style="${clip.chromaKeyEnabled ? '' : 'display: none;'}">
           <div class="prop-row">
             <span class="prop-label">Key Color</span>
@@ -963,196 +1315,214 @@ export class Timeline {
             </div>
           </div>
         </div>
-      </div>
-    `;
-  }
-
-  _renderAudioProperties(clip) {
-    const media = projectModel.getMedia(clip.mediaId);
-    const duration = clipDuration(clip);
-    const maxFade = Math.max(0.1, duration / 2);
-    const fadeIn = Math.min(clip.fadeInDuration, maxFade);
-    const fadeOut = Math.min(clip.fadeOutDuration, maxFade);
-
-    this.propertiesPanel.innerHTML = `
-      <div class="panel-header"><h2>Properties</h2></div>
-      <div class="prop-section">
-        <h3>File Info</h3>
-        <div class="prop-row">
-          <span class="prop-label">Name</span>
-          <input type="text" class="prop-input" value="${escapeHtml(media ? media.name : '')}" readonly style="cursor: default;" />
-        </div>
-      </div>
-
-      <div class="prop-section">
-        <h3>Volume</h3>
-        <div class="prop-row">
-          <span class="prop-label">Level</span>
-          <div class="prop-field">
-            <input type="range" id="prop-volume" min="0" max="200" step="1" value="${Math.round(clip.volume * 100)}" />
-            <span class="prop-val" id="volume-val">${Math.round(clip.volume * 100)}%</span>
-          </div>
-        </div>
-        <div class="prop-row">
-          <span class="prop-label">Mute</span>
-          <div class="prop-field" style="justify-content: flex-start;">
-            <input type="checkbox" id="prop-mute" ${clip.muted ? 'checked' : ''} style="cursor: pointer; width: 16px; height: 16px;" />
-          </div>
-        </div>
-      </div>
-
-      <div class="prop-section">
-        <h3>Fade</h3>
-        <div class="prop-row">
-          <span class="prop-label">Fade In</span>
-          <div class="prop-field">
-            <input type="range" id="prop-fade-in" min="0" max="${maxFade}" step="0.05" value="${fadeIn}" />
-            <span class="prop-val" id="fade-in-val">${fadeIn.toFixed(2)}s</span>
-          </div>
-        </div>
-        <div class="prop-row">
-          <span class="prop-label">Fade Out</span>
-          <div class="prop-field">
-            <input type="range" id="prop-fade-out" min="0" max="${maxFade}" step="0.05" value="${fadeOut}" />
-            <span class="prop-val" id="fade-out-val">${fadeOut.toFixed(2)}s</span>
-          </div>
-        </div>
-      </div>
-    `;
-
-    this._wireAudioPropertyControls(clip);
-  }
-
-  _wireAudioPropertyControls(clip) {
-    const commit = (patch) => {
-      Object.assign(clip, patch);
-      projectModel.updateClipProps(clip.id, patch);
-      this._refreshLayerIfActive(clip);
+      `,
+      wire: (clip) => this._wireChromaControls(clip),
+      reset: () => ({ chromaKeyEnabled: false, chromaKeyColor: '#00ff00', chromaKeySimilarity: 35, chromaKeySmoothness: 8 }),
     };
-
-    const volumeSlider = qs('#prop-volume');
-    const volumeVal = qs('#volume-val');
-    volumeSlider.addEventListener('input', (e) => {
-      const pct = parseInt(e.target.value, 10);
-      volumeVal.textContent = pct + '%';
-      commit({ volume: pct / 100 });
-    });
-
-    qs('#prop-mute').addEventListener('change', (e) => commit({ muted: e.target.checked }));
-
-    const fadeInSlider = qs('#prop-fade-in');
-    const fadeInVal = qs('#fade-in-val');
-    fadeInSlider.addEventListener('input', (e) => {
-      const val = parseFloat(e.target.value);
-      fadeInVal.textContent = val.toFixed(2) + 's';
-      commit({ fadeInDuration: val });
-    });
-
-    const fadeOutSlider = qs('#prop-fade-out');
-    const fadeOutVal = qs('#fade-out-val');
-    fadeOutSlider.addEventListener('input', (e) => {
-      const val = parseFloat(e.target.value);
-      fadeOutVal.textContent = val.toFixed(2) + 's';
-      commit({ fadeOutDuration: val });
-    });
   }
 
-  /** Shared "Animation (Start -> End)" markup used by both the video and text properties panels. */
-  _animationSectionHtml(clip) {
-    return `
-      <div class="prop-section">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-          <h3>Animation (Start → End)</h3>
-          <button class="preset-btn" id="btn-transform-reset" style="margin-top: 0; padding: 2px 6px;">Reset</button>
-        </div>
+  /**
+   * Shared "Pivot Point" catalog entry — used by video and image clips. By
+   * default rotation and scale pivot around the frame's center (50%, 50%);
+   * this moves that anchor anywhere in the frame — e.g. to line up with a
+   * corner you've cropped in to, so the visible region spins/zooms in
+   * place instead of swinging around the full (mostly cropped-away) frame.
+   * 0%/0% is the frame's top-left corner, 100%/100% its bottom-right;
+   * values outside 0-100 pivot from a point outside the frame entirely.
+   */
+  _pivotCatalogEntry() {
+    return {
+      id: 'pivot',
+      title: 'Pivot Point',
+      headerExtraHtml: () => `<button class="preset-btn" id="btn-pivot-reset" style="margin-top: 0; padding: 2px 6px;">Center</button>`,
+      bodyHtml: (clip) => {
+        const pivot = clip.pivot || { x: 50, y: 50 };
+        return `
         <p style="font-size: 11px; color: var(--text-tertiary); margin: -4px 0 12px; line-height: 1.5;">
-          Position, rotation, scale and opacity animate from Start to End across the clip's duration. Leave both the same for no motion.
+          Where rotation and scale pivot from. Default is the frame's center — move it to a corner (e.g. 0/0 or 100/100) to spin or zoom around that corner instead.
         </p>
         <div class="prop-row">
-          <span class="prop-label">Easing</span>
-          <div class="prop-field">
-            <select id="prop-easing" class="prop-input" style="cursor: pointer;">
-              ${EASING_OPTIONS.map((o) => `<option value="${o.value}" ${o.value === clip.easing ? 'selected' : ''}>${o.label}</option>`).join('')}
-            </select>
-          </div>
-        </div>
-        <h4 style="font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-tertiary); margin: 16px 0 8px;">Start</h4>
-        <div class="prop-row">
-          <span class="prop-label">Position X</span>
-          <div class="prop-field">
-            <input type="range" id="prop-start-pos-x" min="-50" max="50" step="1" value="${clip.startPosition.x}" />
-            <span class="prop-val" id="start-pos-x-val">${clip.startPosition.x}%</span>
+          <span class="prop-label">Pivot X</span>
+          <div class="prop-field" style="justify-content: flex-start;">
+            <input type="text" inputmode="decimal" class="scrub-input" id="prop-pivot-x" value="${pivot.x}" />
+            <span class="scrub-input__suffix">%</span>
           </div>
         </div>
         <div class="prop-row">
-          <span class="prop-label">Position Y</span>
-          <div class="prop-field">
-            <input type="range" id="prop-start-pos-y" min="-50" max="50" step="1" value="${clip.startPosition.y}" />
-            <span class="prop-val" id="start-pos-y-val">${clip.startPosition.y}%</span>
+          <span class="prop-label">Pivot Y</span>
+          <div class="prop-field" style="justify-content: flex-start;">
+            <input type="text" inputmode="decimal" class="scrub-input" id="prop-pivot-y" value="${pivot.y}" />
+            <span class="scrub-input__suffix">%</span>
           </div>
         </div>
-        <div class="prop-row">
-          <span class="prop-label">Rotation</span>
-          <div class="prop-field">
-            <input type="range" id="prop-start-rotation" min="-45" max="45" step="1" value="${clip.startRotation}" />
-            <span class="prop-val" id="start-rotation-val">${clip.startRotation}°</span>
+      `;
+      },
+      wire: (clip) => this._wirePivotControls(clip),
+      reset: () => ({ pivot: { x: 50, y: 50 } }),
+    };
+  }
+
+  _wirePivotControls(clip) {
+    const commit = (patch) => {
+      this._commitClipPatch(clip, patch);
+      this._updatePivotIndicator(clip);
+    };
+
+    bindScrubInput(qs('#prop-pivot-x'), {
+      step: 0.5,
+      onChange: (value) => commit({ pivot: { ...(clip.pivot || { x: 50, y: 50 }), x: value } }),
+    });
+    bindScrubInput(qs('#prop-pivot-y'), {
+      step: 0.5,
+      onChange: (value) => commit({ pivot: { ...(clip.pivot || { x: 50, y: 50 }), y: value } }),
+    });
+
+    qs('#btn-pivot-reset').addEventListener('click', () => {
+      qs('#prop-pivot-x').value = '50';
+      qs('#prop-pivot-y').value = '50';
+      commit({ pivot: { x: 50, y: 50 } });
+    });
+  }
+
+  /**
+   * Shared "Animation" catalog entry — used by video, image and text
+   * clips. A real multi-keyframe editor: move the playhead anywhere within
+   * the clip, adjust Position/Rotation/Scale (in the always-visible
+   * Transform section above) and Opacity (below), then click "Save
+   * Keyframe" to lock that exact pose in at that moment. Do this as many
+   * times as you like — start, middle, end, anywhere — and the clip
+   * animates smoothly between whatever keyframes you've saved.
+   */
+  _animationCatalogEntry() {
+    return {
+      id: 'animation',
+      title: 'Animation',
+      headerExtraHtml: () => `<button class="preset-btn" id="btn-transform-reset" style="margin-top: 0; padding: 2px 6px;">Clear All</button>`,
+      bodyHtml: (clip) => {
+        const values = this._getDraftOrInterpolated(clip);
+        const localPlayhead = stateStore.get('playheadTime') - clip.timelineStart;
+        const keyframes = [...(clip.keyframes || [])].sort((a, b) => a.time - b.time);
+        // The start and end keyframes are the clip's guaranteed bookends —
+        // always present, not individually deletable (only "Clear All"
+        // removes them, and immediately re-seeds fresh ones).
+        const minTime = keyframes.length ? keyframes[0].time : 0;
+        const maxTime = keyframes.length ? keyframes[keyframes.length - 1].time : 0;
+
+        const listHtml = keyframes.length
+          ? keyframes.map((kf) => {
+            const isCurrent = Math.abs(kf.time - localPlayhead) < 0.05;
+            const isBoundary = kf.time === minTime || kf.time === maxTime;
+            const deleteBtn = isBoundary
+              ? ''
+              : `<button class="prop-section__remove" data-delete-kf="${kf.time}" title="Delete keyframe" type="button">&times;</button>`;
+            return `
+              <div class="keyframe-row${isCurrent ? ' is-current' : ''}">
+                <span class="keyframe-row__time">${this._formatKeyframeTime(kf.time)}${isBoundary ? ' <span class="keyframe-row__badge">fixed</span>' : ''}</span>
+                <div class="keyframe-row__actions">
+                  <button class="preset-btn" data-jump-kf="${kf.time}" style="margin-top: 0;" type="button">Go</button>
+                  ${deleteBtn}
+                </div>
+              </div>
+            `;
+          }).join('')
+          : `<p style="font-size: 11.5px; color: var(--text-tertiary); margin: 0;">No keyframes yet — move the playhead, adjust Position/Rotation/Scale/Opacity, then Save Keyframe.</p>`;
+
+        return `
+          <p style="font-size: 11px; color: var(--text-tertiary); margin: -4px 0 12px; line-height: 1.5;">
+            Move the playhead, adjust Transform above and Opacity below, then Save Keyframe to lock that moment in. Moving the playhead without saving discards the change.
+          </p>
+          <div class="prop-row">
+            <span class="prop-label">Opacity</span>
+            <div class="prop-field" style="justify-content: flex-start;">
+              <input type="text" inputmode="decimal" class="scrub-input" id="prop-anim-opacity" value="${Math.round(values.opacity * 100)}" />
+              <span class="scrub-input__suffix">%</span>
+            </div>
           </div>
-        </div>
-        <div class="prop-row">
-          <span class="prop-label">Scale</span>
-          <div class="prop-field">
-            <input type="range" id="prop-start-scale" min="0" max="200" step="1" value="${Math.round(clip.startScale * 100)}" />
-            <span class="prop-val" id="start-scale-val">${Math.round(clip.startScale * 100)}%</span>
+          <div class="prop-row">
+            <span class="prop-label">Easing In</span>
+            <div class="prop-field">
+              <select id="prop-easing" class="prop-input" style="cursor: pointer;">
+                ${EASING_OPTIONS.map((o) => `<option value="${o.value}" ${o.value === clip.easing ? 'selected' : ''}>${o.label}</option>`).join('')}
+              </select>
+            </div>
           </div>
-        </div>
-        <div class="prop-row">
-          <span class="prop-label">Opacity</span>
-          <div class="prop-field">
-            <input type="range" id="prop-start-opacity" min="0" max="100" step="1" value="${Math.round(clip.startOpacity * 100)}" />
-            <span class="prop-val" id="start-opacity-val">${Math.round(clip.startOpacity * 100)}%</span>
+          <div style="display: flex; justify-content: space-between; align-items: center; margin: 16px 0 8px;">
+            <h4 style="font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-tertiary); margin: 0;">Keyframes</h4>
+            <button class="preset-btn" id="btn-save-keyframe" style="margin-top: 0; padding: 2px 6px;" type="button">+ Save Keyframe</button>
           </div>
-        </div>
-        <h4 style="font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-tertiary); margin: 16px 0 8px;">End</h4>
-        <div class="prop-row">
-          <span class="prop-label">Position X</span>
-          <div class="prop-field">
-            <input type="range" id="prop-end-pos-x" min="-50" max="50" step="1" value="${clip.endPosition.x}" />
-            <span class="prop-val" id="end-pos-x-val">${clip.endPosition.x}%</span>
-          </div>
-        </div>
-        <div class="prop-row">
-          <span class="prop-label">Position Y</span>
-          <div class="prop-field">
-            <input type="range" id="prop-end-pos-y" min="-50" max="50" step="1" value="${clip.endPosition.y}" />
-            <span class="prop-val" id="end-pos-y-val">${clip.endPosition.y}%</span>
-          </div>
-        </div>
-        <div class="prop-row">
-          <span class="prop-label">Rotation</span>
-          <div class="prop-field">
-            <input type="range" id="prop-end-rotation" min="-45" max="45" step="1" value="${clip.endRotation}" />
-            <span class="prop-val" id="end-rotation-val">${clip.endRotation}°</span>
-          </div>
-        </div>
-        <div class="prop-row">
-          <span class="prop-label">Scale</span>
-          <div class="prop-field">
-            <input type="range" id="prop-end-scale" min="0" max="200" step="1" value="${Math.round(clip.endScale * 100)}" />
-            <span class="prop-val" id="end-scale-val">${Math.round(clip.endScale * 100)}%</span>
-          </div>
-        </div>
-        <div class="prop-row">
-          <span class="prop-label">Opacity</span>
-          <div class="prop-field">
-            <input type="range" id="prop-end-opacity" min="0" max="100" step="1" value="${Math.round(clip.endOpacity * 100)}" />
-            <span class="prop-val" id="end-opacity-val">${Math.round(clip.endOpacity * 100)}%</span>
-          </div>
-        </div>
+          <div id="keyframe-list">${listHtml}</div>
+        `;
+      },
+      wire: (clip) => this._wireAnimationControls(clip),
+      // Leaves Transform's startPosition/startRotation/startScale untouched — only
+      // clears the keyframes/legacy end-state this property owns.
+      reset: (clip) => ({
+        keyframes: [],
+        easing: 'linear',
+        startOpacity: 1, endOpacity: 1,
+        endPosition: { ...clip.startPosition }, endRotation: clip.startRotation, endScale: clip.startScale,
+      }),
+    };
+  }
+
+  /** The "+ Add Property" control + its dropdown of not-yet-added properties. */
+  _addPropertyHtml(availableDescs) {
+    const items = availableDescs.length
+      ? availableDescs.map((d) => `<button class="prop-add__item" type="button" data-add-prop="${d.id}">+ ${d.title}</button>`).join('')
+      : `<p class="prop-add__empty">All properties added.</p>`;
+    return `
+      <div class="prop-add">
+        <button class="btn btn--ghost prop-add__toggle" id="btn-add-property" type="button">+ Add Property</button>
+        <div class="prop-add__menu" id="prop-add-menu" style="display: none;">${items}</div>
       </div>
     `;
   }
 
-  _wireClipPropertyControls(clip) {
+  _wireAddPropertyControls(clip, catalog) {
+    const toggleBtn = qs('#btn-add-property');
+    const menu = qs('#prop-add-menu');
+    toggleBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      menu.style.display = menu.style.display === 'none' ? '' : 'none';
+    });
+
+    qsa('.prop-add__item', menu).forEach((item) => {
+      item.addEventListener('click', () => {
+        const propId = item.dataset.addProp;
+        const enabledProperties = [...(clip.enabledProperties || []), propId];
+        const patch = { enabledProperties };
+        // Every animated clip always has a start (0s) and end (clip duration)
+        // keyframe as its bookends — seed them here so the user never has to
+        // manually create either; they just add more keyframes in between.
+        if (propId === 'animation' && !(clip.keyframes && clip.keyframes.length)) {
+          patch.keyframes = this._seedAnimationKeyframes(clip);
+        }
+        const updated = projectModel.updateClipProps(clip.id, patch);
+        this._renderClipProperties(updated);
+      });
+    });
+
+    qsa('[data-remove-prop]', this.propertiesPanel).forEach((removeBtn) => {
+      removeBtn.addEventListener('click', () => {
+        const id = removeBtn.dataset.removeProp;
+        const desc = catalog.find((d) => d.id === id);
+        const enabledProperties = (clip.enabledProperties || []).filter((p) => p !== id);
+        const patch = { enabledProperties, ...(desc?.reset ? desc.reset(clip) : {}) };
+        const updated = projectModel.updateClipProps(clip.id, patch);
+        this._refreshLayerIfActive(updated);
+        this._renderClipProperties(updated);
+      });
+    });
+  }
+
+  /** Mutates `clip` in place, persists the patch, and refreshes the live preview if this clip is on-screen. Shared by every property's wiring below. */
+  _commitClipPatch(clip, patch) {
+    Object.assign(clip, patch);
+    projectModel.updateClipProps(clip.id, patch);
+    this._refreshLayerIfActive(clip);
+  }
+
+  _wireSpeedControls(clip) {
     const speedSlider = qs('#prop-speed');
     const speedVal = qs('#speed-val');
     const presetBtns = qsa('.preset-btn[data-speed]');
@@ -1168,14 +1538,12 @@ export class Timeline {
         speed = (clip.trimOut - clip.trimIn) / maxDuration;
       }
 
-      projectModel.updateClipProps(clip.id, { speed });
-      clip.speed = speed;
+      this._commitClipPatch(clip, { speed });
       speedSlider.value = speed;
       speedVal.textContent = speed.toFixed(2) + 'x';
       presetBtns.forEach((btn) => {
         btn.classList.toggle('is-active', Math.abs(parseFloat(btn.dataset.speed) - speed) < 0.01);
       });
-      this._refreshLayerIfActive(clip);
     };
 
     speedSlider.addEventListener('input', (e) => updateSpeed(e.target.value));
@@ -1183,29 +1551,17 @@ export class Timeline {
       btn.addEventListener('click', () => updateSpeed(btn.dataset.speed));
       btn.classList.toggle('is-active', Math.abs(parseFloat(btn.dataset.speed) - clip.speed) < 0.01);
     });
-
-    const muteCheck = qs('#prop-mute');
-    muteCheck.addEventListener('change', (e) => {
-      clip.muted = e.target.checked;
-      projectModel.updateClipProps(clip.id, { muted: clip.muted });
-      this._refreshLayerIfActive(clip);
-    });
-
-    this._wireCropChromaControls(clip);
-
-    // ---- Animation (start/end position, rotation, scale, opacity + easing) ----
-    this._wireAnimationControls(clip);
   }
 
-  /** Wires the shared "Crop Settings" + "Green Screen" controls used by both the video and image properties panels. */
-  _wireCropChromaControls(clip) {
+  _wireMuteControls(clip) {
+    qs('#prop-mute').addEventListener('change', (e) => this._commitClipPatch(clip, { muted: e.target.checked }));
+  }
+
+  _wireCropControls(clip) {
     const cropSliders = { top: qs('#crop-top'), right: qs('#crop-right'), bottom: qs('#crop-bottom'), left: qs('#crop-left') };
     const cropVals = { top: qs('#crop-top-val'), right: qs('#crop-right-val'), bottom: qs('#crop-bottom-val'), left: qs('#crop-left-val') };
 
-    const applyCrop = () => {
-      projectModel.updateClipProps(clip.id, { crop: { ...clip.crop } });
-      this._refreshLayerIfActive(clip);
-    };
+    const applyCrop = () => this._commitClipPatch(clip, { crop: { ...clip.crop } });
 
     Object.keys(cropSliders).forEach((side) => {
       cropSliders[side].addEventListener('input', (e) => {
@@ -1221,8 +1577,7 @@ export class Timeline {
       });
     });
 
-    const resetCropBtn = qs('#btn-crop-reset');
-    resetCropBtn.addEventListener('click', () => {
+    qs('#btn-crop-reset').addEventListener('click', () => {
       Object.keys(cropSliders).forEach((side) => {
         clip.crop[side] = 0;
         cropSliders[side].value = 0;
@@ -1230,29 +1585,24 @@ export class Timeline {
       });
       applyCrop();
     });
+  }
 
-    // ---- Green screen (chroma key) ----
-    const chromaCommit = (patch) => {
-      Object.assign(clip, patch);
-      projectModel.updateClipProps(clip.id, patch);
-      this._refreshLayerIfActive(clip);
-    };
-
+  _wireChromaControls(clip) {
     const chromaControls = qs('#chroma-controls');
     qs('#prop-chroma-enabled').addEventListener('change', (e) => {
       chromaControls.style.display = e.target.checked ? '' : 'none';
-      chromaCommit({ chromaKeyEnabled: e.target.checked });
+      this._commitClipPatch(clip, { chromaKeyEnabled: e.target.checked });
     });
 
     const chromaColorInput = qs('#prop-chroma-color');
-    chromaColorInput.addEventListener('input', (e) => chromaCommit({ chromaKeyColor: e.target.value }));
+    chromaColorInput.addEventListener('input', (e) => this._commitClipPatch(clip, { chromaKeyColor: e.target.value }));
     qs('#btn-chroma-green').addEventListener('click', () => {
       chromaColorInput.value = '#00ff00';
-      chromaCommit({ chromaKeyColor: '#00ff00' });
+      this._commitClipPatch(clip, { chromaKeyColor: '#00ff00' });
     });
     qs('#btn-chroma-blue').addEventListener('click', () => {
       chromaColorInput.value = '#0047ab';
-      chromaCommit({ chromaKeyColor: '#0047ab' });
+      this._commitClipPatch(clip, { chromaKeyColor: '#0047ab' });
     });
 
     const chromaSimilaritySlider = qs('#prop-chroma-similarity');
@@ -1260,7 +1610,7 @@ export class Timeline {
     chromaSimilaritySlider.addEventListener('input', (e) => {
       const val = parseInt(e.target.value, 10);
       chromaSimilarityVal.textContent = val + '%';
-      chromaCommit({ chromaKeySimilarity: val });
+      this._commitClipPatch(clip, { chromaKeySimilarity: val });
     });
 
     const chromaSmoothnessSlider = qs('#prop-chroma-smoothness');
@@ -1268,111 +1618,122 @@ export class Timeline {
     chromaSmoothnessSlider.addEventListener('input', (e) => {
       const val = parseInt(e.target.value, 10);
       chromaSmoothnessVal.textContent = val + '%';
-      chromaCommit({ chromaKeySmoothness: val });
+      this._commitClipPatch(clip, { chromaKeySmoothness: val });
     });
   }
 
-  /** Wires the shared Animation (Start/End) controls used by both the video and text properties panels. */
+  _wireStyleControls(clip) {
+    qs('#prop-font').addEventListener('change', (e) => this._commitClipPatch(clip, { fontFamily: e.target.value }));
+
+    const fontSizeSlider = qs('#prop-fontsize');
+    const fontSizeVal = qs('#fontsize-val');
+    fontSizeSlider.addEventListener('input', (e) => {
+      const fontSize = parseFloat(e.target.value);
+      fontSizeVal.textContent = fontSize + '%';
+      this._commitClipPatch(clip, { fontSize });
+    });
+
+    qs('#prop-color').addEventListener('input', (e) => this._commitClipPatch(clip, { color: e.target.value }));
+    qs('#prop-bold').addEventListener('change', (e) => this._commitClipPatch(clip, { bold: e.target.checked }));
+    qs('#prop-italic').addEventListener('change', (e) => this._commitClipPatch(clip, { italic: e.target.checked }));
+    qs('#prop-outline').addEventListener('change', (e) => this._commitClipPatch(clip, { outline: e.target.checked }));
+
+    const alignBtns = qsa('.preset-btn[data-align]');
+    alignBtns.forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.align === clip.align);
+      btn.addEventListener('click', () => {
+        this._commitClipPatch(clip, { align: btn.dataset.align });
+        alignBtns.forEach((b) => b.classList.toggle('is-active', b === btn));
+      });
+    });
+  }
+
+  _wireBackgroundControls(clip) {
+    qs('#prop-bg-enabled').addEventListener('change', (e) => this._commitClipPatch(clip, { bgEnabled: e.target.checked }));
+    qs('#prop-bg-color').addEventListener('input', (e) => this._commitClipPatch(clip, { bgColor: e.target.value }));
+    const bgOpacitySlider = qs('#prop-bg-opacity');
+    const bgOpacityVal = qs('#bg-opacity-val');
+    bgOpacitySlider.addEventListener('input', (e) => {
+      const bgOpacity = parseInt(e.target.value, 10);
+      bgOpacityVal.textContent = bgOpacity + '%';
+      this._commitClipPatch(clip, { bgOpacity });
+    });
+  }
+
+  _wireVolumeControls(clip) {
+    const volumeSlider = qs('#prop-volume');
+    const volumeVal = qs('#volume-val');
+    volumeSlider.addEventListener('input', (e) => {
+      const pct = parseInt(e.target.value, 10);
+      volumeVal.textContent = pct + '%';
+      this._commitClipPatch(clip, { volume: pct / 100 });
+    });
+
+    qs('#prop-mute').addEventListener('change', (e) => this._commitClipPatch(clip, { muted: e.target.checked }));
+  }
+
+  _wireFadeControls(clip) {
+    const fadeInSlider = qs('#prop-fade-in');
+    const fadeInVal = qs('#fade-in-val');
+    fadeInSlider.addEventListener('input', (e) => {
+      const val = parseFloat(e.target.value);
+      fadeInVal.textContent = val.toFixed(2) + 's';
+      this._commitClipPatch(clip, { fadeInDuration: val });
+    });
+
+    const fadeOutSlider = qs('#prop-fade-out');
+    const fadeOutVal = qs('#fade-out-val');
+    fadeOutSlider.addEventListener('input', (e) => {
+      const val = parseFloat(e.target.value);
+      fadeOutVal.textContent = val.toFixed(2) + 's';
+      this._commitClipPatch(clip, { fadeOutDuration: val });
+    });
+  }
+
+  /** Wires the keyframe-based Animation controls used by video, image and text clips. */
   _wireAnimationControls(clip) {
-    const commit = (patch) => {
-      Object.assign(clip, patch);
-      projectModel.updateClipProps(clip.id, patch);
-      this._refreshLayerIfActive(clip);
-    };
+    bindScrubInput(qs('#prop-anim-opacity'), {
+      step: 0.5,
+      min: 0,
+      max: 100,
+      onChange: (value) => this._updateKeyframeDraft(clip, { opacity: value / 100 }),
+    });
 
-    qs('#prop-easing').addEventListener('change', (e) => commit({ easing: e.target.value }));
+    qs('#btn-save-keyframe').addEventListener('click', () => {
+      const easing = qs('#prop-easing').value;
+      this._saveKeyframeAtPlayhead(clip, easing);
+    });
 
-    const startPosXSlider = qs('#prop-start-pos-x');
-    const startPosXVal = qs('#start-pos-x-val');
-    const startPosYSlider = qs('#prop-start-pos-y');
-    const startPosYVal = qs('#start-pos-y-val');
-    const startRotationSlider = qs('#prop-start-rotation');
-    const startRotationVal = qs('#start-rotation-val');
-    const startScaleSlider = qs('#prop-start-scale');
-    const startScaleVal = qs('#start-scale-val');
-    const startOpacitySlider = qs('#prop-start-opacity');
-    const startOpacityVal = qs('#start-opacity-val');
-    const endPosXSlider = qs('#prop-end-pos-x');
-    const endPosXVal = qs('#end-pos-x-val');
-    const endPosYSlider = qs('#prop-end-pos-y');
-    const endPosYVal = qs('#end-pos-y-val');
-    const endRotationSlider = qs('#prop-end-rotation');
-    const endRotationVal = qs('#end-rotation-val');
-    const endScaleSlider = qs('#prop-end-scale');
-    const endScaleVal = qs('#end-scale-val');
-    const endOpacitySlider = qs('#prop-end-opacity');
-    const endOpacityVal = qs('#end-opacity-val');
+    qsa('[data-jump-kf]', this.propertiesPanel).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const localTime = parseFloat(btn.dataset.jumpKf);
+        stateStore.set({ playheadTime: clip.timelineStart + localTime });
+        // stateStore.set() dispatches synchronously, so by now the playhead
+        // (and this clip's Transform/Opacity display) already reflects the
+        // new time — re-render to pick that up and refresh the "current" highlight.
+        const fresh = projectModel.getClip(clip.id);
+        if (fresh) this._renderClipProperties(fresh);
+      });
+    });
 
-    startPosXSlider.addEventListener('input', (e) => {
-      const x = parseInt(e.target.value, 10);
-      startPosXVal.textContent = x + '%';
-      commit({ startPosition: { ...clip.startPosition, x } });
-    });
-    startPosYSlider.addEventListener('input', (e) => {
-      const y = parseInt(e.target.value, 10);
-      startPosYVal.textContent = y + '%';
-      commit({ startPosition: { ...clip.startPosition, y } });
-    });
-    startRotationSlider.addEventListener('input', (e) => {
-      const startRotation = parseInt(e.target.value, 10);
-      startRotationVal.textContent = startRotation + '°';
-      commit({ startRotation });
-    });
-    startScaleSlider.addEventListener('input', (e) => {
-      const startScale = parseInt(e.target.value, 10) / 100;
-      startScaleVal.textContent = Math.round(startScale * 100) + '%';
-      commit({ startScale });
-    });
-    startOpacitySlider.addEventListener('input', (e) => {
-      const startOpacity = parseInt(e.target.value, 10) / 100;
-      startOpacityVal.textContent = Math.round(startOpacity * 100) + '%';
-      commit({ startOpacity });
-    });
-    endPosXSlider.addEventListener('input', (e) => {
-      const x = parseInt(e.target.value, 10);
-      endPosXVal.textContent = x + '%';
-      commit({ endPosition: { ...clip.endPosition, x } });
-    });
-    endPosYSlider.addEventListener('input', (e) => {
-      const y = parseInt(e.target.value, 10);
-      endPosYVal.textContent = y + '%';
-      commit({ endPosition: { ...clip.endPosition, y } });
-    });
-    endRotationSlider.addEventListener('input', (e) => {
-      const endRotation = parseInt(e.target.value, 10);
-      endRotationVal.textContent = endRotation + '°';
-      commit({ endRotation });
-    });
-    endScaleSlider.addEventListener('input', (e) => {
-      const endScale = parseInt(e.target.value, 10) / 100;
-      endScaleVal.textContent = Math.round(endScale * 100) + '%';
-      commit({ endScale });
-    });
-    endOpacitySlider.addEventListener('input', (e) => {
-      const endOpacity = parseInt(e.target.value, 10) / 100;
-      endOpacityVal.textContent = Math.round(endOpacity * 100) + '%';
-      commit({ endOpacity });
+    qsa('[data-delete-kf]', this.propertiesPanel).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this._deleteKeyframe(clip, parseFloat(btn.dataset.deleteKf));
+      });
     });
 
     qs('#btn-transform-reset').addEventListener('click', () => {
-      qs('#prop-easing').value = 'linear';
-      startPosXSlider.value = 0; startPosXVal.textContent = '0%';
-      startPosYSlider.value = 0; startPosYVal.textContent = '0%';
-      startRotationSlider.value = 0; startRotationVal.textContent = '0°';
-      startScaleSlider.value = 100; startScaleVal.textContent = '100%';
-      startOpacitySlider.value = 100; startOpacityVal.textContent = '100%';
-      endPosXSlider.value = 0; endPosXVal.textContent = '0%';
-      endPosYSlider.value = 0; endPosYVal.textContent = '0%';
-      endRotationSlider.value = 0; endRotationVal.textContent = '0°';
-      endScaleSlider.value = 100; endScaleVal.textContent = '100%';
-      endOpacitySlider.value = 100; endOpacityVal.textContent = '100%';
-      commit({
+      this._keyframeDraft = null;
+      // Re-seeds start/end (rather than leaving keyframes empty) so the
+      // clip always has its two bookend keyframes while Animation stays added.
+      const updated = projectModel.updateClipProps(clip.id, {
+        keyframes: this._seedAnimationKeyframes(clip),
         easing: 'linear',
-        startPosition: { x: 0, y: 0 }, endPosition: { x: 0, y: 0 },
-        startRotation: 0, endRotation: 0,
-        startScale: 1, endScale: 1,
         startOpacity: 1, endOpacity: 1,
+        endPosition: { ...clip.startPosition }, endRotation: clip.startRotation, endScale: clip.startScale,
       });
+      this._refreshLayerIfActive(updated);
+      this._renderClipProperties(updated);
     });
   }
 }

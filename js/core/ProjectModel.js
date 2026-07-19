@@ -230,12 +230,35 @@ export class ProjectModel {
     const originalTrimOut = clip.trimOut;
     const originalFadeOutDuration = clip.fadeOutDuration;
 
+    // Keyframes (see the "Animation" property) are stored as seconds since
+    // the clip's own start, so splitting means: the first half keeps
+    // everything up to the cut, the second half keeps everything after it
+    // re-based to its own new start (subtracting the cut's local time) —
+    // and each half gets a keyframe pinned exactly at the cut, capturing
+    // the split's interpolated transform, so playback doesn't jump.
+    const localSplitTime = time - clip.timelineStart;
+    const splitKeyframe = { time: 0, x: splitPosition.x, y: splitPosition.y, rotation: splitRotation, scale: splitScale, opacity: splitOpacity, easing: 'linear' };
+    let firstHalfKeyframes = [];
+    let secondHalfKeyframes = [];
+    if (clip.keyframes && clip.keyframes.length > 0) {
+      const sorted = [...clip.keyframes].sort((a, b) => a.time - b.time);
+      const before = sorted.filter((k) => k.time <= localSplitTime + 1e-6);
+      const after = sorted.filter((k) => k.time > localSplitTime + 1e-6);
+      const hasExactBefore = before.some((k) => Math.abs(k.time - localSplitTime) < 1e-6);
+      firstHalfKeyframes = hasExactBefore ? before : [...before, { ...splitKeyframe, time: localSplitTime }];
+
+      const shiftedAfter = after.map((k) => ({ ...k, time: k.time - localSplitTime }));
+      const hasExactAfterStart = shiftedAfter.some((k) => Math.abs(k.time) < 1e-6);
+      secondHalfKeyframes = hasExactAfterStart ? shiftedAfter : [splitKeyframe, ...shiftedAfter];
+    }
+
     clip.trimOut = clip.trimIn + splitOffsetSeconds;
     clip.endPosition = { ...splitPosition };
     clip.endRotation = splitRotation;
     clip.endScale = splitScale;
     clip.endOpacity = splitOpacity;
     clip.fadeOutDuration = 0; // the new cut edge isn't the original fade-out point anymore
+    clip.keyframes = firstHalfKeyframes;
 
     const second = createClip({
       mediaId: clip.mediaId,
@@ -255,7 +278,10 @@ export class ProjectModel {
       startOpacity: splitOpacity,
       endOpacity: originalEndOpacity,
       easing: clip.easing,
+      keyframes: secondHalfKeyframes,
       loopEffect: clip.loopEffect,
+      enabledProperties: [...(clip.enabledProperties || [])],
+      pivot: { ...(clip.pivot || { x: 50, y: 50 }) },
       type: clip.type,
       text: clip.text,
       fontSize: clip.fontSize,

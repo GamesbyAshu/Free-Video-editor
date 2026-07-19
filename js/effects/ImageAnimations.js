@@ -29,6 +29,10 @@ const STATIC = {
   startOpacity: 1,
   endOpacity: 1,
   easing: 'linear',
+  // A preset is a simple 2-point sweep — clears any custom keyframe
+  // animation (see the "Animation" property's keyframe editor) so the two
+  // systems don't end up silently fighting over the same clip.
+  keyframes: [],
 };
 
 function preset(id, label, overrides) {

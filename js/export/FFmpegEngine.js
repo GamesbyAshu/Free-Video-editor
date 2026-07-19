@@ -110,9 +110,11 @@ function drawChromaKeyedFrame(ctx, mediaEl, srcW, srcH, dx, dy, dw, dh, clip, bu
  * Composition order mirrors the CSS in properties.css: an outer wrapper
  * transform (translate% + scale, both relative to the full canvas), then
  * the crop (clip-path inset, in the *unrotated* canvas-sized box) and
- * finally the rotation, which pivots around the canvas's own center —
- * exactly like `.preview-layer__video`'s `transform-origin: center center`
- * on a 100%-sized element.
+ * finally the rotation. Both scale and rotation pivot around `clip.pivot`
+ * (default 50%/50% — the frame's center, i.e. unchanged from before that
+ * property existed) — exactly like `.preview-layer__video`'s
+ * `transform-origin` on a 100%-sized element (see Timeline.js's
+ * _applyLayerStyle, which computes the same pivotOrigin for the live preview).
  */
 function drawMediaLayer(ctx, layer, transform, canvasW, canvasH, srcW, srcH) {
   const { clip, mediaEl } = layer;
@@ -121,16 +123,17 @@ function drawMediaLayer(ctx, layer, transform, canvasW, canvasH, srcW, srcH) {
 
   ctx.save();
   ctx.globalAlpha = opacity;
-  const cx = canvasW / 2;
-  const cy = canvasH / 2;
-  ctx.translate(cx, cy);
+  const pivot = clip.pivot || { x: 50, y: 50 };
+  const px = (pivot.x / 100) * canvasW;
+  const py = (pivot.y / 100) * canvasH;
+  ctx.translate(px, py);
   ctx.translate((x / 100) * canvasW, (y / 100) * canvasH);
   ctx.scale(scale, scale);
-  ctx.translate(-cx, -cy);
+  ctx.translate(-px, -py);
 
-  ctx.translate(cx, cy);
+  ctx.translate(px, py);
   ctx.rotate((rotation * Math.PI) / 180);
-  ctx.translate(-cx, -cy);
+  ctx.translate(-px, -py);
 
   const crop = clip.crop || { top: 0, right: 0, bottom: 0, left: 0 };
   const insetTop = (crop.top / 100) * canvasH;
