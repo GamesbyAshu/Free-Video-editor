@@ -1,0 +1,12 @@
+node_modules/
+dist/
+*.log
+npm-debug.log*
+
+# electron-builder output
+/dist/
+/build/
+
+# OS files
+.DS_Store
+Thumbs.db
