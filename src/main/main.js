@@ -8,8 +8,14 @@
  * /src/services and wired up here — this file intentionally stays a thin
  * bootstrapper.
  */
-const { app, BrowserWindow, Menu } = require('electron');
+const { app, BrowserWindow } = require('electron');
 const { createMainWindow, createSplashWindow } = require('./window');
+const { installCrashHandlers } = require('./crashHandler');
+const { registerWindowControls, watchWindowState } = require('./windowControls');
+const { log, registerRendererLogging } = require('./logger');
+const { disableDefaultMenu } = require('./menu');
+const { registerProjectIpc } = require('./project');
+const { registerExportIpc } = require('./export');
 
 // Only one instance of the editor at a time — a second launch (e.g. via a
 // "open with" file association added in a later phase) focuses the existing
@@ -27,12 +33,20 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
+    installCrashHandlers();
+    registerWindowControls();
+    registerRendererLogging();
+    registerProjectIpc();
+    registerExportIpc();
+    log.info(`ReelForge starting — version ${app.getVersion()}, electron ${process.versions.electron}`);
+
     // No default menu (File/Edit/View/...) — this app's toolbar is the UI.
-    Menu.setApplicationMenu(null);
+    disableDefaultMenu();
 
     const splash = createSplashWindow();
 
     mainWindow = createMainWindow();
+    watchWindowState(mainWindow);
     mainWindow.once('ready-to-show', () => {
       splash.close();
       mainWindow.show();
@@ -43,6 +57,7 @@ if (!gotLock) {
       // should recreate one. Harmless no-op on Windows/Linux.
       if (BrowserWindow.getAllWindows().length === 0) {
         mainWindow = createMainWindow();
+        watchWindowState(mainWindow);
       }
     });
   });

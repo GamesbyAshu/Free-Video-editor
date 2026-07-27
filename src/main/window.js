@@ -27,6 +27,7 @@ const MIN_WIDTH = 1280;
 const MIN_HEIGHT = 720;
 
 const STATE_FILE = path.join(app.getPath('userData'), 'window-state.json');
+const ICON_PATH = path.join(__dirname, '../../assets/icons/icon.png');
 
 /** Reads the last saved window bounds, falling back to sane defaults if
  * this is the first launch, the file is missing, or it's corrupt. */
@@ -85,6 +86,7 @@ function createSplashWindow() {
     alwaysOnTop: true,
     skipTaskbar: true,
     show: false,
+    icon: ICON_PATH,
     webPreferences: {
       contextIsolation: true,
       sandbox: true,
@@ -111,11 +113,20 @@ function createMainWindow() {
     frame: false, // custom title bar is added in Phase 2
     backgroundColor: '#141417', // matches the editor's dark theme (--bg-void), avoids a white flash on load
     autoHideMenuBar: true,
+    icon: ICON_PATH,
     webPreferences: {
       preload: path.join(__dirname, '../preload/preload.js'),
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      // Export (see ExportManager.js/FFmpegEngine.js's RecordingEngine)
+      // drives its real-time render loop with requestAnimationFrame, which
+      // Chromium throttles hard the moment this window loses focus or gets
+      // covered — exactly what happens if a user alt-tabs away during a
+      // multi-minute export. Without this, "keep this open" silently turns
+      // into "keep this focused," and the export can take drastically
+      // longer than the video's own duration, or appear to hang.
+      backgroundThrottling: false,
     },
   });
 

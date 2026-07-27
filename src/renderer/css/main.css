@@ -48,6 +48,7 @@
   --font-mono: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace;
 
   /* ---- Layout metrics (overridden inline by JS where resizable) ------- */
+  --titlebar-h: 32px;
   --toolbar-h: 56px;
   --rail-w: 64px;
 }

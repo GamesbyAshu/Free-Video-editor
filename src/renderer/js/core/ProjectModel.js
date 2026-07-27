@@ -22,7 +22,15 @@ export class ProjectModel {
 
   // ---- Media pool -----------------------------------------------------
 
-  addMedia({ name, file, url, duration, width, height, kind = 'video', peaks = null }) {
+  /**
+   * `sourcePath` is the absolute on-disk path of a freshly imported file
+   * (resolved via window.api.getPathForFile — see videoImporter.js /
+   * AudioImporter.js), used at save time to copy it into the project's
+   * media folder. `fileName` is that copy's name once it's been made (see
+   * ProjectStore.js) — present on media restored from a saved project, or
+   * on media re-saved after its first copy.
+   */
+  addMedia({ name, file, url, duration, width, height, kind = 'video', peaks = null, sourcePath = null, fileName = null }) {
     const media = {
       id: 'media_' + nextMediaId++ + '_' + Math.random().toString(36).slice(2, 8),
       name,
@@ -33,6 +41,8 @@ export class ProjectModel {
       height,
       kind,
       peaks,
+      sourcePath,
+      fileName,
     };
     this.mediaPool.push(media);
     eventBus.emit('media:added', media);
@@ -357,9 +367,11 @@ export class ProjectModel {
 
   /**
    * Plain-data snapshot for saving: full track/clip state, plus a media
-   * *index* (metadata only, no File/Blob/object-URL — those live in
-   * ProjectStore's separate media object store, written once on import
-   * rather than re-serialized on every autosave).
+   * *index* (metadata only, no File/Blob/object-URL — those never leave the
+   * renderer; see ProjectStore.js). `sourcePath` is only included for media
+   * that hasn't been copied into the project's media folder yet (no
+   * `fileName`) — that's the signal main-process projectService.js uses to
+   * know what still needs copying on this save.
    */
   serialize() {
     return {
@@ -377,6 +389,8 @@ export class ProjectModel {
         width: media.width,
         height: media.height,
         peaks: media.peaks,
+        fileName: media.fileName || null,
+        sourcePath: media.fileName ? null : media.sourcePath || null,
       })),
     };
   }

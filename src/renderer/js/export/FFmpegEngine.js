@@ -303,6 +303,20 @@ export class RecordingEngine {
       this._audioCtx = new AudioContextCtor();
       this._destination = this._audioCtx.createMediaStreamDestination();
 
+      // Keeps the audio destination's track "alive" even when nothing else
+      // ever connects to it — an image-only timeline (no video/audio clip)
+      // never creates a MediaElementAudioSourceNode at all (see
+      // _createLayer below), and a mixed video+audio MediaStream whose
+      // audio track receives zero audio-graph callbacks makes MediaRecorder
+      // silently produce a 0-byte file instead of erroring, at least on
+      // this Chromium build. A permanently-connected (but silent) source
+      // avoids that regardless of what's on the timeline.
+      const silence = this._audioCtx.createConstantSource();
+      const silenceGain = this._audioCtx.createGain();
+      silenceGain.gain.value = 0;
+      silence.connect(silenceGain).connect(this._destination);
+      silence.start();
+
       const videoStream = this.canvas.captureStream(this.fps);
       const mixedStream = new MediaStream([...videoStream.getVideoTracks(), ...this._destination.stream.getAudioTracks()]);
 

@@ -56,30 +56,41 @@ function formatDuration(seconds) {
   return `${mins}:${secs}`;
 }
 
+/**
+ * Imports a list of video/image File objects into the media pool and
+ * refreshes the panel. Shared by the "+ Import" button's native file picker
+ * and by desktop/dragDropImport.js (OS-level drag-and-drop onto the window)
+ * so both entry points stay in lockstep with exactly one implementation.
+ */
+export async function importVideoImageFiles(files) {
+  let lastMedia = null;
+
+  for (const file of files) {
+    const isImage = file.type.startsWith('image/');
+    const url = URL.createObjectURL(file);
+    // Real on-disk path, needed at save time to copy this file into the
+    // project's media folder (see core/ProjectStore.js / SaveManager.js).
+    const sourcePath = window.api?.getPathForFile ? window.api.getPathForFile(file) : null;
+    try {
+      const { duration, width, height } = isImage ? await probeImageMetadata(url) : await probeVideoMetadata(url);
+      lastMedia = projectModel.addMedia({ name: file.name, file, url, duration, width, height, kind: isImage ? 'image' : 'video', sourcePath });
+    } catch {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  renderMediaList();
+  if (lastMedia) selectMedia(lastMedia);
+  return lastMedia;
+}
+
 importBtn.addEventListener('click', () => {
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = 'video/*,image/*';
   input.multiple = true;
 
-  input.onchange = async (e) => {
-    const files = Array.from(e.target.files);
-    let lastMedia = null;
-
-    for (const file of files) {
-      const isImage = file.type.startsWith('image/');
-      const url = URL.createObjectURL(file);
-      try {
-        const { duration, width, height } = isImage ? await probeImageMetadata(url) : await probeVideoMetadata(url);
-        lastMedia = projectModel.addMedia({ name: file.name, file, url, duration, width, height, kind: isImage ? 'image' : 'video' });
-      } catch {
-        URL.revokeObjectURL(url);
-      }
-    }
-
-    renderMediaList();
-    if (lastMedia) selectMedia(lastMedia);
-  };
+  input.onchange = (e) => importVideoImageFiles(Array.from(e.target.files));
 
   input.click();
 });

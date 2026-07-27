@@ -8,7 +8,7 @@
 .app-shell {
   height: 100vh;
   display: grid;
-  grid-template-rows: var(--toolbar-h) 1fr;
+  grid-template-rows: var(--titlebar-h) var(--toolbar-h) 1fr;
   background: var(--bg-app);
 }
 

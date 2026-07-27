@@ -54,29 +54,40 @@ function formatDuration(seconds) {
   return `${mins}:${secs}`;
 }
 
+/**
+ * Imports a list of audio File objects into the media pool and refreshes
+ * the panel. Shared by the "+ Import" button's native file picker and by
+ * desktop/dragDropImport.js (OS-level drag-and-drop onto the window) so
+ * both entry points stay in lockstep with exactly one implementation.
+ */
+export async function importAudioFiles(files) {
+  let lastMedia = null;
+
+  for (const file of files) {
+    const url = URL.createObjectURL(file);
+    // Real on-disk path, needed at save time to copy this file into the
+    // project's media folder (see core/ProjectStore.js / SaveManager.js).
+    const sourcePath = window.api?.getPathForFile ? window.api.getPathForFile(file) : null;
+    try {
+      const { duration, peaks } = await decodeAudio(file);
+      lastMedia = projectModel.addMedia({ name: file.name, file, url, duration, kind: 'audio', peaks, sourcePath });
+    } catch {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  renderAudioList();
+  if (lastMedia) selectAudio(lastMedia);
+  return lastMedia;
+}
+
 importBtn?.addEventListener('click', () => {
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = 'audio/*';
   input.multiple = true;
 
-  input.onchange = async (e) => {
-    const files = Array.from(e.target.files);
-    let lastMedia = null;
-
-    for (const file of files) {
-      const url = URL.createObjectURL(file);
-      try {
-        const { duration, peaks } = await decodeAudio(file);
-        lastMedia = projectModel.addMedia({ name: file.name, file, url, duration, kind: 'audio', peaks });
-      } catch {
-        URL.revokeObjectURL(url);
-      }
-    }
-
-    renderAudioList();
-    if (lastMedia) selectAudio(lastMedia);
-  };
+  input.onchange = (e) => importAudioFiles(Array.from(e.target.files));
 
   input.click();
 });

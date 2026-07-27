@@ -1,0 +1,40 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell(& \"$env:TEMP\\\\claude\\\\e-----Local-Api-Proects-Free-Video-editor\\\\e0f635be-b865-4f3c-9c86-8b45a5281d85\\\\scratchpad\\\\pe-check.ps1\")",
+      "Read(//c/Users/Windows-11/AppData/Local/electron/Cache/**)",
+      "Read(//c/Users/Windows-11/AppData/Local/electron-builder/Cache/**)",
+      "Read(//c/Users/Windows-11/AppData/Local/electron/Cache/c94f2fc32e1fb05767f75322ea533eeb9828155f017ec184140930a3ec825e81/**)",
+      "Bash(find \"/c/Users/Windows-11/AppData/Local/electron-builder/Cache/winCodeSign/winCodeSign-2.6.0\" -iname \"rcedit*\")",
+      "Read(//c/Users/Windows-11/AppData/Local/electron-builder/Cache/winCodeSign/winCodeSign-2.6.0/**)",
+      "Bash(mkdir -p \"/c/Users/WINDOW~1/AppData/Local/Temp/claude/e-----Local-Api-Proects-Free-Video-editor/e0f635be-b865-4f3c-9c86-8b45a5281d85/scratchpad/rcedit-test\" *)",
+      "Bash(cp \"/c/Users/WINDOW~1/AppData/Local/Temp/claude/e-----Local-Api-Proects-Free-Video-editor/e0f635be-b865-4f3c-9c86-8b45a5281d85/scratchpad/rcedit-test/test.exe\" \"/e/___Local Api Proects/Free-Video-editor/dist/win-unpacked/rcedit-test.exe\")",
+      "Bash(rm -f \"/c/Users/WINDOW~1/AppData/Local/Temp/claude/e-----Local-Api-Proects-Free-Video-editor/e0f635be-b865-4f3c-9c86-8b45a5281d85/scratchpad/rcedit-test/test2.exe\" *)",
+      "Bash(rm -f \"/e/___Local Api Proects/Free-Video-editor/dist/win-unpacked/rcedit-test2.exe\" *)",
+      "Bash(rm -f \"/c/Users/WINDOW~1/AppData/Local/Temp/claude/e-----Local-Api-Proects-Free-Video-editor/e0f635be-b865-4f3c-9c86-8b45a5281d85/scratchpad/rcedit-test/test3.exe\" *)",
+      "Bash(cp \"/c/Users/WINDOW~1/AppData/Local/Temp/claude/e-----Local-Api-Proects-Free-Video-editor/e0f635be-b865-4f3c-9c86-8b45a5281d85/scratchpad/rcedit-test/test3.exe\" \"/e/___Local Api Proects/Free-Video-editor/dist/win-unpacked/test3.exe\")",
+      "Bash(certutil -hashfile dist/win-unpacked/ReelForge.exe SHA256)",
+      "Bash(rm -f \"/c/Users/WINDOW~1/AppData/Local/Temp/claude/e-----Local-Api-Proects-Free-Video-editor/e0f635be-b865-4f3c-9c86-8b45a5281d85/scratchpad/rcedit-test/test4.exe\" *)",
+      "Bash(rm -f \"/c/Users/WINDOW~1/AppData/Local/Temp/claude/e-----Local-Api-Proects-Free-Video-editor/e0f635be-b865-4f3c-9c86-8b45a5281d85/scratchpad/rcedit-test/test5.exe\" *)",
+      "Bash(rm -f \"/e/___Local Api Proects/Free-Video-editor/dist/win-unpacked/test5.exe\" *)",
+      "PowerShell(Get-Content \"e:\\\\___Local Api Proects\\\\Free-Video-editor\\\\dist\\\\win-unpacked\\\\ReelForge.exe\" -Stream Zone.Identifier -ErrorAction SilentlyContinue)",
+      "PowerShell(\"---\")",
+      "PowerShell(\"---test5---\")",
+      "Bash(awk '{print $1}')",
+      "WebSearch",
+      "Bash(rm -rf \"/c/Users/WINDOW~1/AppData/Local/Temp/claude/e-----Local-Api-Proects-Free-Video-editor/e0f635be-b865-4f3c-9c86-8b45a5281d85/scratchpad/minimal-app\" \\\\ *)",
+      "Bash(ls \"/c/Users/Windows-11/AppData/Local/Programs/ReelForge/\" 2>/dev/null)",
+      "Read(//c/Users/Windows-11/AppData/Local/Programs/ReelForge//**)",
+      "Bash(ls -la \"/c/Users/Windows-11/AppData/Local/Programs/ReelForge/\" 2>/dev/null)",
+      "Bash(rmdir \"/c/Users/Windows-11/AppData/Local/Programs/ReelForge/\" 2>&1 *)",
+      "Read(//c/Users/Windows-11/Desktop/**)",
+      "Read(//c/Users/Windows-11/AppData/Roaming/Microsoft/Windows/Start Menu/**)"
+    ],
+    "additionalDirectories": [
+      "C:\\Users\\WINDOW~1\\AppData\\Local\\Temp\\claude\\e-----Local-Api-Proects-Free-Video-editor\\e0f635be-b865-4f3c-9c86-8b45a5281d85\\scratchpad",
+      "C:\\Users\\WINDOW~1\\AppData\\Local\\Temp\\claude\\e-----Local-Api-Proects-Free-Video-editor\\e0f635be-b865-4f3c-9c86-8b45a5281d85\\scratchpad\\rcedit-test",
+      "C:\\Users\\WINDOW~1\\AppData\\Local\\Temp\\claude\\e-----Local-Api-Proects-Free-Video-editor\\e0f635be-b865-4f3c-9c86-8b45a5281d85\\scratchpad\\minimal-app",
+      "C:\\Users\\Windows-11\\AppData\\Local\\Programs\\ReelForge\\"
+    ]
+  }
+}

@@ -86,3 +86,7 @@ import './effects/ImageAnimations.js';
 import './templates/Templates.js';
 import './core/SaveManager.js';
 import './export/ExportManager.js';
+import './desktop/titlebar.js';
+import './desktop/shortcuts.js';
+import './desktop/crashReporter.js';
+import './desktop/dragDropImport.js';

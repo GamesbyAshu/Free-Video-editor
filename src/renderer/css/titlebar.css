@@ -1,0 +1,84 @@
+/* ==========================================================================
+   titlebar.css — Custom window title bar.
+   Only rendered meaningfully inside Electron (frame:false BrowserWindow —
+   see src/main/window.js); its buttons call window.api.window.* which
+   titlebar.js no-ops if window.api isn't present (e.g. a plain browser tab).
+   ========================================================================== */
+
+.titlebar {
+  height: var(--titlebar-h);
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  background: var(--bg-void);
+  border-bottom: 1px solid var(--border-subtle);
+  -webkit-app-region: drag; /* the bar itself is a native drag handle */
+  user-select: none;
+}
+
+.titlebar__drag {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+.titlebar__icon {
+  display: flex;
+  color: var(--accent-primary);
+  flex: 0 0 auto;
+}
+
+.titlebar__title {
+  font-family: var(--font-display);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.titlebar__controls {
+  flex: 0 0 auto;
+  display: flex;
+  -webkit-app-region: no-drag; /* buttons must be clickable, not draggable */
+}
+
+.titlebar__btn {
+  width: 46px;
+  height: var(--titlebar-h);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.titlebar__btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.titlebar__btn--close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
+/* Maximize/restore icon swap — .is-maximized is toggled by titlebar.js in
+   response to window.api.window.onStateChange(). */
+.titlebar__btn .icon-restore {
+  display: none;
+}
+.titlebar__btn.is-maximized .icon-maximize {
+  display: none;
+}
+.titlebar__btn.is-maximized .icon-restore {
+  display: block;
+}
