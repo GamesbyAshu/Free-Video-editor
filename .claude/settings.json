@@ -28,13 +28,22 @@
       "Bash(ls -la \"/c/Users/Windows-11/AppData/Local/Programs/ReelForge/\" 2>/dev/null)",
       "Bash(rmdir \"/c/Users/Windows-11/AppData/Local/Programs/ReelForge/\" 2>&1 *)",
       "Read(//c/Users/Windows-11/Desktop/**)",
-      "Read(//c/Users/Windows-11/AppData/Roaming/Microsoft/Windows/Start Menu/**)"
+      "Read(//c/Users/Windows-11/AppData/Roaming/Microsoft/Windows/Start Menu/**)",
+      "Bash(mkdir -p \"/c/Users/WINDOW~1/AppData/Local/Temp/claude/e-----Local-Api-Proects-Free-Video-editor/e0f635be-b865-4f3c-9c86-8b45a5281d85/scratchpad/cliptest\")",
+      "PowerShell(Get-Process electron -ErrorAction SilentlyContinue)",
+      "PowerShell(Get-Process ReelForge -ErrorAction SilentlyContinue)",
+      "Bash(echo \"exit: $?\")",
+      "PowerShell(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq \"chrome.exe\" } | Select-Object ProcessId, CommandLine | Format-List | Select-Object -First 40)",
+      "PowerShell(Get-Volume -DriveLetter E)",
+      "Bash(rm -rf \"/c/Users/WINDOW~1/AppData/Local/Temp/claude/e-----Local-Api-Proects-Free-Video-editor/e0f635be-b865-4f3c-9c86-8b45a5281d85/scratchpad/cliptest\")",
+      "Read(//c/Users/Windows-11/AppData/Local/electron-builder/Cache//**)"
     ],
     "additionalDirectories": [
       "C:\\Users\\WINDOW~1\\AppData\\Local\\Temp\\claude\\e-----Local-Api-Proects-Free-Video-editor\\e0f635be-b865-4f3c-9c86-8b45a5281d85\\scratchpad",
       "C:\\Users\\WINDOW~1\\AppData\\Local\\Temp\\claude\\e-----Local-Api-Proects-Free-Video-editor\\e0f635be-b865-4f3c-9c86-8b45a5281d85\\scratchpad\\rcedit-test",
       "C:\\Users\\WINDOW~1\\AppData\\Local\\Temp\\claude\\e-----Local-Api-Proects-Free-Video-editor\\e0f635be-b865-4f3c-9c86-8b45a5281d85\\scratchpad\\minimal-app",
-      "C:\\Users\\Windows-11\\AppData\\Local\\Programs\\ReelForge\\"
+      "C:\\Users\\Windows-11\\AppData\\Local\\Programs\\ReelForge\\",
+      "\\tmp"
     ]
   }
 }

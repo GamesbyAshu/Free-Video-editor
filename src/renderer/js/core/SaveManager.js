@@ -45,6 +45,13 @@ let autosaveTimer = null;
 let saveInFlight = null;
 let dirtyDuringSave = false;
 
+/** Updates the current project path and mirrors it to stateStore, where
+ * desktop/titlebar.js picks it up to show the save location in the title bar. */
+function setCurrentProjectPath(path) {
+  currentProjectPath = path;
+  stateStore.set({ currentProjectPath: path });
+}
+
 function setStatus(state) {
   if (!saveStatusEl) return;
   saveStatusEl.classList.toggle('save-status--pending', state === 'pending');
@@ -120,7 +127,7 @@ eventBus.on('media:added', scheduleAutosave);
 async function saveAs() {
   const chosenPath = await chooseSaveAsPath(currentProjectName());
   if (!chosenPath) return; // user cancelled the dialog
-  currentProjectPath = chosenPath;
+  setCurrentProjectPath(chosenPath);
   if (autosaveTimer) clearTimeout(autosaveTimer);
   await saveNow();
   await refreshRecents();
@@ -150,7 +157,7 @@ async function openProjectAtPath(filePath, { silent = false } = {}) {
     stateStore.set({ selectedClipId: null, playheadTime: 0, isPlaying: false, aspectRatioId: result.aspectRatioId || '16:9' });
     if (projectNameInput) projectNameInput.value = result.name || 'Untitled Project';
 
-    currentProjectPath = filePath;
+    setCurrentProjectPath(filePath);
     setStatus('saved');
     await refreshRecents();
   } catch (err) {
@@ -179,7 +186,7 @@ newProjectBtn?.addEventListener('click', () => {
   stateStore.set({ selectedClipId: null, playheadTime: 0, isPlaying: false, aspectRatioId: '16:9' });
   if (projectNameInput) projectNameInput.value = 'Untitled Project';
 
-  currentProjectPath = null; // a fresh project has no file yet — next Save behaves like Save As
+  setCurrentProjectPath(null); // a fresh project has no file yet — next Save behaves like Save As
   if (autosaveTimer) clearTimeout(autosaveTimer);
   setStatus('pending');
 });

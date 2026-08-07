@@ -12,6 +12,15 @@
   padding: 0 14px;
   background: var(--bg-elevated);
   border-bottom: 1px solid var(--border-subtle);
+  /* Safety net: the brand/actions sections use min-width:0 so flexbox can
+     shrink them on narrow windows, but that alone doesn't stop their own
+     buttons from overflowing — and body{overflow:hidden} would then make
+     anything pushed past the window edge genuinely invisible and
+     unreachable (no scrollbar to recover it with). A toolbar-level scroll
+     guarantees every button stays reachable even in that worst case. */
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
 }
 
 .toolbar__section {

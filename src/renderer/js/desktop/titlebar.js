@@ -7,11 +7,24 @@
  * in a plain browser tab.
  */
 import { qs } from '../utils/dom.js';
+import { stateStore } from '../core/StateStore.js';
 
 function setMaximizedState(btn, isMaximized) {
   if (!btn) return;
   btn.classList.toggle('is-maximized', isMaximized);
   btn.title = isMaximized ? 'Restore' : 'Maximize';
+}
+
+/** Shows "<project name> — ReelForge" in the title bar, with the full save
+ * path (or "Not saved yet") as a hover tooltip — the only place in the UI
+ * that surfaces exactly where the current project lives on disk. */
+function updateProjectTitle() {
+  const titleEl = qs('.titlebar__title');
+  if (!titleEl) return;
+  const name = (qs('.project-name')?.value || '').trim() || 'Untitled Project';
+  const path = stateStore.get('currentProjectPath');
+  titleEl.textContent = `${name} — ReelForge`;
+  titleEl.title = path || 'Not saved yet';
 }
 
 function initTitleBar() {
@@ -31,6 +44,10 @@ function initTitleBar() {
 
   window.api.window.isMaximized().then((isMaximized) => setMaximizedState(maximizeBtn, isMaximized));
   window.api.window.onStateChange((state) => setMaximizedState(maximizeBtn, state.isMaximized));
+
+  updateProjectTitle();
+  stateStore.subscribe('currentProjectPath', updateProjectTitle);
+  qs('.project-name')?.addEventListener('input', updateProjectTitle);
 }
 
 initTitleBar();

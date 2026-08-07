@@ -53,6 +53,7 @@ export class Timeline {
     this.addTrackBtn = qs('.timeline__toolbar [title="Add track"]');
     this.splitBtn = qs('.timeline__toolbar [title="Split"]');
     this.headerSplitBtn = qs('.toolbar__section--transport [title="Split at playhead"]');
+    this.duplicateBtn = qs('.timeline__toolbar [title="Duplicate"]');
     this.deleteBtn = qs('.timeline__toolbar [title="Delete"]');
     this.zoomSlider = qs('.zoom-slider');
     this.zoomOutBtn = qs('.timeline__toolbar-group--zoom [title="Zoom out"]');
@@ -70,6 +71,11 @@ export class Timeline {
     // playhead moves or the selection changes, since a draft only makes
     // sense at the exact moment it was made for.
     this._keyframeDraft = null;
+
+    // In-memory clipboard for Ctrl+C/Ctrl+V — a deep-cloned snapshot of a
+    // clip's properties (see ProjectModel.insertClipCopy), independent of
+    // the original clip's continued existence.
+    this._clipboardClip = null;
 
     this._bindToolbar();
     this._bindTransport();
@@ -780,6 +786,7 @@ export class Timeline {
     this.splitBtn?.addEventListener('click', doSplit);
     this.headerSplitBtn?.addEventListener('click', doSplit);
 
+    this.duplicateBtn?.addEventListener('click', () => this._duplicateSelected());
     this.deleteBtn?.addEventListener('click', () => this._deleteSelected());
 
     this.zoomSlider?.addEventListener('input', (e) => {
@@ -807,10 +814,43 @@ export class Timeline {
     stateStore.set({ selectedClipId: null });
   }
 
+  /** Ctrl+D / toolbar Duplicate — clones the selected clip onto the same
+   * track, placed right after it ends (clamped away from overlap like any
+   * other clip placement), and selects the new copy. */
+  _duplicateSelected() {
+    const id = stateStore.get('selectedClipId');
+    const clip = id ? projectModel.getClip(id) : null;
+    if (!clip) return;
+    const newClip = projectModel.insertClipCopy(clip, clip.trackId, clipEnd(clip));
+    if (newClip) stateStore.set({ selectedClipId: newClip.id });
+  }
+
+  /** Ctrl+C — snapshots the selected clip's full properties into an
+   * in-memory clipboard. Independent of the source clip afterwards (editing
+   * or deleting it doesn't change what a later paste produces). */
+  _copySelected() {
+    const id = stateStore.get('selectedClipId');
+    const clip = id ? projectModel.getClip(id) : null;
+    if (!clip) return;
+    this._clipboardClip = structuredClone(clip);
+  }
+
+  /** Ctrl+V — pastes the clipboard clip onto the track it was copied from,
+   * at the current playhead position (clamped away from overlap). No-ops
+   * if nothing's been copied, or if that track no longer exists. */
+  _pasteClipboard() {
+    if (!this._clipboardClip) return;
+    const newClip = projectModel.insertClipCopy(this._clipboardClip, this._clipboardClip.trackId, stateStore.get('playheadTime'));
+    if (newClip) stateStore.set({ selectedClipId: newClip.id });
+  }
+
   _bindKeyboard() {
     window.addEventListener('keydown', (e) => {
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
@@ -818,6 +858,15 @@ export class Timeline {
       } else if (e.code === 'Space') {
         e.preventDefault();
         this._togglePlayPause();
+      } else if (mod && key === 'd') {
+        e.preventDefault();
+        this._duplicateSelected();
+      } else if (mod && key === 'c') {
+        e.preventDefault();
+        this._copySelected();
+      } else if (mod && key === 'v') {
+        e.preventDefault();
+        this._pasteClipboard();
       }
     });
   }
@@ -827,6 +876,7 @@ export class Timeline {
   _onSelectionChanged(clipId) {
     if (this.splitBtn) this.splitBtn.disabled = !clipId;
     if (this.headerSplitBtn) this.headerSplitBtn.disabled = !clipId;
+    if (this.duplicateBtn) this.duplicateBtn.disabled = !clipId;
     if (this.deleteBtn) this.deleteBtn.disabled = !clipId;
 
     this._keyframeDraft = null; // a draft belongs to whichever clip was selected when it was made

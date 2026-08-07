@@ -14,8 +14,23 @@
 const { spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const ffmpegPath = require('ffmpeg-static');
 const { log } = require('../main/logger');
+
+/**
+ * ffmpeg-static resolves its own binary path with a plain
+ * `path.join(__dirname, 'ffmpeg.exe')` (see node_modules/ffmpeg-static/index.js)
+ * with no awareness of asar packaging. In a packaged build that code runs
+ * from inside app.asar, so the naive path it returns points *inside* the
+ * archive (".../resources/app.asar/node_modules/ffmpeg-static/ffmpeg.exe")
+ * even though electron-builder's `asarUnpack` config correctly extracted
+ * the real, executable file to the ".asar.unpacked" mirror next to it —
+ * `child_process.spawn()` needs a real on-disk path, which an asar-internal
+ * path never is. Rewriting the archive segment to its unpacked counterpart
+ * is the standard fix for this exact, well-known ffmpeg-static + asar
+ * interaction. In dev (unpackaged) this path never contains "app.asar", so
+ * the replace is a no-op there.
+ */
+const ffmpegPath = require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
 
 // jobId -> { process, cancelled }
 const activeJobs = new Map();

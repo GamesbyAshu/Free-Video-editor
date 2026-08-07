@@ -142,6 +142,27 @@ export class ProjectModel {
     return clip;
   }
 
+  /**
+   * Creates a new clip carrying a full copy of `sourceClip`'s properties
+   * (crop, transform, keyframes, text styling, chroma key, etc. — everything
+   * except id/trackId/timelineStart), placed on `trackId` clamped away from
+   * overlap near `desiredStart`. Shared by Timeline.js's Duplicate (Ctrl+D)
+   * and Copy/Paste (Ctrl+C / Ctrl+V). `sourceClip` is deep-cloned first so
+   * the new clip never shares array/object fields (keyframes, crop, etc.)
+   * with the original — editing one must never silently edit the other.
+   */
+  insertClipCopy(sourceClip, trackId, desiredStart) {
+    const track = this.getTrack(trackId);
+    if (!track) return null;
+
+    const clip = createClip({ ...structuredClone(sourceClip), trackId, timelineStart: 0 });
+    clip.timelineStart = this._resolveStart(track.clips, desiredStart, clipDuration(clip), null);
+
+    track.clips.push(clip);
+    eventBus.emit('clip:added', clip);
+    return clip;
+  }
+
   /** Moves an existing clip to a new start time, clamped against neighbors. */
   moveClip(clipId, desiredStart) {
     const { track, clip } = this._findClipAndTrack(clipId);

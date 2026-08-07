@@ -10,6 +10,10 @@ const defaultState = {
   zoomPxPerSec: 40,
   isPlaying: false,
   aspectRatioId: '16:9',
+  // The current project's file path — null until the first Save/Save As (or
+  // until one is opened/restored). See core/SaveManager.js (source of
+  // truth) and desktop/titlebar.js (shows it in the title bar).
+  currentProjectPath: null,
 };
 
 export class StateStore {
