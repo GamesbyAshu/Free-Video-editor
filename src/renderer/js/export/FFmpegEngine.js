@@ -465,7 +465,11 @@ export class RecordingEngine {
       const localTime = t - clip.timelineStart;
       layer.gainNode.gain.value = clip.muted ? 0 : this.masterVolume * computeFadeVolume(clip, localTime, duration);
     } else {
-      layer.gainNode.gain.value = clip.muted ? 0 : this.masterVolume;
+      // Unlike HTMLMediaElement.volume (clamped to [0,1] in the live
+      // preview — see Timeline.js's _applyLayerStyle), a GainNode's gain
+      // has no such ceiling, so clip.volume's full 0-200% range comes
+      // through as real amplification here, not just attenuation.
+      layer.gainNode.gain.value = clip.muted ? 0 : this.masterVolume * clip.volume;
     }
   }
 

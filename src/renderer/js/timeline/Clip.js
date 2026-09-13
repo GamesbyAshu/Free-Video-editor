@@ -66,7 +66,8 @@ export const FONT_OPTIONS = [
  *        effect layered on top of the start/end animation, repeating for the
  *        clip's whole duration rather than sweeping once (see getAnimatedTransform).
  * @param {'video'|'image'|'text'|'audio'} [opts.type]
- * @param {number} [opts.volume]          0-1, audio clips only.
+ * @param {number} [opts.volume]          0-2 (0-200%), audio and video clips — see Timeline.js's
+ *        video 'mute' catalog entry / _audioCatalog's 'volume' entry for the Level+Mute UI.
  * @param {number} [opts.fadeInDuration]  Seconds, audio clips only.
  * @param {number} [opts.fadeOutDuration] Seconds, audio clips only.
  * @param {string} [opts.text]

@@ -51,10 +51,10 @@ export class Timeline {
     this.jumpEndBtn = qs('.preview-controls [title="Jump to end"]');
 
     this.addTrackBtn = qs('.timeline__toolbar [title="Add track"]');
-    this.splitBtn = qs('.timeline__toolbar [title="Split"]');
-    this.headerSplitBtn = qs('.toolbar__section--transport [title="Split at playhead"]');
-    this.duplicateBtn = qs('.timeline__toolbar [title="Duplicate"]');
-    this.deleteBtn = qs('.timeline__toolbar [title="Delete"]');
+    this.splitBtn = qs('.timeline__toolbar [title="Split (X)"]');
+    this.headerSplitBtn = qs('.toolbar__section--transport [title="Split at playhead (X)"]');
+    this.duplicateBtn = qs('.timeline__toolbar [title="Duplicate (Ctrl+D)"]');
+    this.deleteBtn = qs('.timeline__toolbar [title="Delete (Del)"]');
     this.zoomSlider = qs('.zoom-slider');
     this.zoomOutBtn = qs('.timeline__toolbar-group--zoom [title="Zoom out"]');
     this.zoomInBtn = qs('.timeline__toolbar-group--zoom [title="Zoom in"]');
@@ -573,7 +573,10 @@ export class Timeline {
     }
 
     layer.videoEl.muted = clip.muted;
-    layer.videoEl.volume = clip.muted ? 0 : masterVolume;
+    // clip.volume can go up to 200% (2.0) but HTMLMediaElement.volume must
+    // stay within [0,1] or the browser throws a RangeError on assignment —
+    // clamp, same as computeFadeVolume already does for audio clips.
+    layer.videoEl.volume = clip.muted ? 0 : Math.max(0, Math.min(1, masterVolume * clip.volume));
     layer.videoEl.playbackRate = clip.speed;
     layer.videoEl.defaultPlaybackRate = clip.speed;
 
@@ -777,14 +780,8 @@ export class Timeline {
   _bindToolbar() {
     this.addTrackBtn?.addEventListener('click', () => projectModel.addTrack());
 
-    const doSplit = () => {
-      const id = stateStore.get('selectedClipId');
-      if (!id) return;
-      const result = projectModel.splitClip(id, stateStore.get('playheadTime'));
-      if (result) stateStore.set({ selectedClipId: result[1].id });
-    };
-    this.splitBtn?.addEventListener('click', doSplit);
-    this.headerSplitBtn?.addEventListener('click', doSplit);
+    this.splitBtn?.addEventListener('click', () => this._splitSelectedAtPlayhead());
+    this.headerSplitBtn?.addEventListener('click', () => this._splitSelectedAtPlayhead());
 
     this.duplicateBtn?.addEventListener('click', () => this._duplicateSelected());
     this.deleteBtn?.addEventListener('click', () => this._deleteSelected());
@@ -803,6 +800,17 @@ export class Timeline {
     this.zoomSlider.value = String(next);
     const px = MIN_ZOOM_PX + (next / 100) * (MAX_ZOOM_PX - MIN_ZOOM_PX);
     stateStore.set({ zoomPxPerSec: px });
+  }
+
+  /** X / toolbar Split — cuts the selected clip in two at the current
+   * playhead position (no-ops if the playhead isn't over the clip's
+   * interior — see ProjectModel.splitClip) and selects the second half,
+   * matching the existing toolbar Split button's behavior. */
+  _splitSelectedAtPlayhead() {
+    const id = stateStore.get('selectedClipId');
+    if (!id) return;
+    const result = projectModel.splitClip(id, stateStore.get('playheadTime'));
+    if (result) stateStore.set({ selectedClipId: result[1].id });
   }
 
   _deleteSelected() {
@@ -858,6 +866,9 @@ export class Timeline {
       } else if (e.code === 'Space') {
         e.preventDefault();
         this._togglePlayPause();
+      } else if (!mod && key === 'x') {
+        e.preventDefault();
+        this._splitSelectedAtPlayhead();
       } else if (mod && key === 'd') {
         e.preventDefault();
         this._duplicateSelected();
@@ -1147,18 +1158,29 @@ export class Timeline {
         reset: () => ({ speed: 1 }),
       },
       {
+        // Kept as id: 'mute' (not renamed to 'volume') so a project saved
+        // before this section grew a Level slider — which only ever stored
+        // 'mute' in enabledProperties — still shows the same section here,
+        // just richer, with no migration needed.
         id: 'mute',
-        title: 'Audio Controls',
+        title: 'Volume',
         bodyHtml: (clip) => `
           <div class="prop-row">
-            <span class="prop-label">Mute Audio</span>
+            <span class="prop-label">Level</span>
+            <div class="prop-field">
+              <input type="range" id="prop-volume" min="0" max="200" step="1" value="${Math.round(clip.volume * 100)}" />
+              <span class="prop-val" id="volume-val">${Math.round(clip.volume * 100)}%</span>
+            </div>
+          </div>
+          <div class="prop-row">
+            <span class="prop-label">Mute</span>
             <div class="prop-field" style="justify-content: flex-start;">
               <input type="checkbox" id="prop-mute" ${clip.muted ? 'checked' : ''} style="cursor: pointer; width: 16px; height: 16px;" />
             </div>
           </div>
         `,
-        wire: (clip) => this._wireMuteControls(clip),
-        reset: () => ({ muted: false }),
+        wire: (clip) => this._wireVolumeControls(clip),
+        reset: () => ({ volume: 1, muted: false }),
       },
       this._cropCatalogEntry(),
       this._chromaCatalogEntry(),
@@ -1601,10 +1623,6 @@ export class Timeline {
       btn.addEventListener('click', () => updateSpeed(btn.dataset.speed));
       btn.classList.toggle('is-active', Math.abs(parseFloat(btn.dataset.speed) - clip.speed) < 0.01);
     });
-  }
-
-  _wireMuteControls(clip) {
-    qs('#prop-mute').addEventListener('change', (e) => this._commitClipPatch(clip, { muted: e.target.checked }));
   }
 
   _wireCropControls(clip) {
